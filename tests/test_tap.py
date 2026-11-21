@@ -22,7 +22,8 @@ def test_monitor_target_appends_suffix() -> None:
 
 
 def test_constructor_refuses_non_monitor_targets() -> None:
-    # Learned live: a plain sink name yields saturated garbage from pw-record.
+    # Learned live: a plain sink name can silently fall back to the default
+    # source (the microphone), so the guard rejects anything but *.monitor.
     with pytest.raises(TapError, match="monitor"):
         LevelTap("sonicfx_sink")
 
@@ -30,17 +31,20 @@ def test_constructor_refuses_non_monitor_targets() -> None:
 def test_command_pins_format_rate_and_stdout() -> None:
     argv = LevelTap.command("dev.monitor")
     assert argv == [
-        "pw-record",
-        "--target",
+        "parec",
+        "--device",
         "dev.monitor",
         "--format",
-        "f32",
+        "float32le",
         "--channels",
         "2",
         "--rate",
         "48000",
+        "--latency-msec",
+        "100",
+        "--process-time-msec",
+        "20",
         "--raw",
-        "-",
     ]
 
 
@@ -63,7 +67,7 @@ def test_peak_levels_keeps_headroom_and_ignores_partial_frame() -> None:
 
 
 class _FakePopen:
-    """A pipe-backed stand-in: pw-record writes to `wfd`, we read `stdout`."""
+    """A pipe-backed stand-in: parec writes to `wfd`, we read `stdout`."""
 
     def __init__(self) -> None:
         self.rfd, self.wfd = os.pipe()
@@ -114,7 +118,7 @@ def test_read_reports_peaks_silence_and_eof(fake_popen) -> None:
 
     assert tap.read(timeout=0.05) == (0.0, 0.0)  # select timeout = silence
 
-    proc.close_writer()  # pw-record exited: stream over
+    proc.close_writer()  # capture process exited: stream over
     assert tap.read(timeout=1.0) is None
 
     proc.terminate()
@@ -158,7 +162,7 @@ def test_read_frames_respects_silence_eof_and_bound(fake_popen) -> None:
     assert block[0, 0] == pytest.approx(0.3)
     assert block[0, 1] == pytest.approx(0.1)
 
-    proc.close_writer()  # pw-record exited: stream over
+    proc.close_writer()  # capture process exited: stream over
     assert tap.read_frames(timeout=1.0) is None
     with pytest.raises(TapError):
         tap.read_frames(timeout=0.05)

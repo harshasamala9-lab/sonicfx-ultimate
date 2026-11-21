@@ -104,7 +104,7 @@ def test_worker_recovers_after_failed_start(qtbot) -> None:
     def factory(new_target: str) -> ScriptedTap:
         attempts["count"] += 1
         if attempts["count"] == 1:
-            raise TapError("pw-record could not be started")
+            raise TapError("monitor capture could not be started")
         tap = ScriptedTap(new_target, [(0.4, 0.4)])
         taps.append(tap)
         return tap

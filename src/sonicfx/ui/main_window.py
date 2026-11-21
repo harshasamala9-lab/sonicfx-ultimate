@@ -514,9 +514,10 @@ class MainWindow(QMainWindow):
         """Passive monitor target for the Wave Studio analyser (read-only).
 
         Empty means "no capture": engine off, no output chosen, or a platform
-        without PipeWire ``*.monitor`` nodes. On Windows the Wave Studio card
-        still renders and animates, but there is no audio-analysis feed there
-        yet (that would be WASAPI loopback work, see limitations doc).
+        without PulseAudio-compatible ``*.monitor`` sources. On Windows the
+        Wave Studio card still renders and animates, but there is no
+        audio-analysis feed there yet (that would be WASAPI loopback work, see
+        limitations doc).
         """
         if sys.platform != "linux":
             return ""

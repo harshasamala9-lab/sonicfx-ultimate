@@ -147,19 +147,21 @@ and not an Atmos bed. The room response is synthetic, not a measured venue.
    are rendered with a 2-D painter; they are not spatial audio positions,
    measured HRTF geometry, or room acoustics measurements.
 4. **Second passive capture.** On Linux the analysis worker opens a *separate*
-   `pw-record` on the selected output's `*.monitor` node, next to the Peak
+   `parec` stream on the selected output's `*.monitor` source, next to the Peak
    meter's tap. Recording two monitor streams costs a small amount of extra
-   CPU/IO. It is plain `--raw -` float32 reading; the realtime audio thread is
+   CPU/IO. It is plain `--raw` float32 reading; the realtime audio thread is
    never blocked by Python analysis, which runs in a `QThread` on ~25 Hz
    bounded snapshots. Spectrogram history is capped (160 columns) and every
-   emitted array is fixed-size.
+   emitted array is fixed-size. This path needs `pipewire-pulse` (installed by
+   the Linux installer); without it the meter and Wave Studio stay idle rather
+   than falling back to the microphone.
 5. **Audio reactivity is Linux-only for now.** On Windows the same window
    shows the Wave Studio card, but the analysis worker has no capture target
-   there (monitor taps are PipeWire `*.monitor` nodes and `pw-record` does not
-   exist on Windows); the card renders its slow idle-motion only. Wiring the
-   analyser to the existing WASAPI loopback meter would be the follow-up work.
-   Every control still functions; the mode captions never imply live data that
-   is not being read.
+   there (monitor taps are PulseAudio-compatible `*.monitor` sources exposed by
+   `pipewire-pulse`, which does not exist on Windows); the card renders its
+   slow idle-motion only. Wiring the analyser to the existing WASAPI loopback
+   meter would be the follow-up work. Every control still functions; the mode
+   captions never imply live data that is not being read.
 6. **Silence is animated gently.** When playback is silent the visualiser keeps
    a slow idle motion by design so the studio does not look frozen; it is not
    pretending to audio in that state.

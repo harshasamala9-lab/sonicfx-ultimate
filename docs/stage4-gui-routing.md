@@ -19,7 +19,7 @@ window uses the same layout and values.*
 | Fine tune | One gain slider per preset band (0.5 dB steps, ±12 dB), live designed-response curve |
 | Engine controls | Start/Stop in the header; status chip and stats reflect observed engine state |
 | Output device | Real sink picker (`pw-dump`) + refresh; explicit `pw-link` to the chosen device |
-| Peak meter | Live L/R peak bars + "Peak" readout; passive `*.monitor` capture (`pw-record`) of the *active output device*, driven by a dedicated worker QThread; works for Bluetooth and wired devices alike |
+| Peak meter | Live L/R peak bars + "Peak" readout; passive `*.monitor` capture (`parec`) of the *active output device*, driven by a dedicated worker QThread; works for Bluetooth and wired devices alike |
 | System routing | "Use SonicFX for all system audio" toggle; ON by default for this profile |
 | Login | XDG autostart desktop entry, created on first run, toggleable in-app |
 | Persistence | QSettings: preset, band gains, output device, routing and autostart preferences |
@@ -34,7 +34,7 @@ meter, no fake "Dolby" mode and no DSP in Python.
 
 The engine card shows a two-bar level meter and a numeric **Peak** readout.
 
-* Source: a read-only `pw-record` capture on `<active output device>.monitor`
+* Source: a read-only `parec` capture on `<active output device>.monitor`
   — the same audio that reaches the JBL/Bluetooth/wired speaker, post-DSP and
   post-device-volume. It is a passive monitor copy: no links are moved and the
   signal chain is untouched.
@@ -50,10 +50,17 @@ The engine card shows a two-bar level meter and a numeric **Peak** readout.
   the overshoot (e.g. "+3.5 dB") instead of hiding it. A full red bar means
   your device output is clipping — turn the *device* (not the app) down.
 
-Verified on the live session (`MeterWorker` + real `pw-record` against
-`bluez_output.…F2.1.monitor`): ~45 emissions/s, values follow the music, a
-stopped capture drains the bars to zero, retries are back-off, no `pw-record`
-process is left behind, `pw-link -l` is byte-identical before and after.
+Verified on the live session (real `parec` capture on the wired output's
+`.monitor` source): values follow the music, a stopped capture drains the bars
+to zero, retries are back-off, no `parec` process is left behind, and
+`pw-link -l` is byte-identical before and after. The same `<sink>.monitor`
+name pattern is used for Bluetooth and wired devices.
+
+Why `parec` rather than `pw-record`: native PipeWire has no `.monitor` node.
+`pw-record --target <sink>.monitor` does not fail; on WirePlumber 0.5 it
+silently links to the default *source* (the microphone), so the meter appears
+to work while reading the room. `pipewire-pulse` exposes `<sink>.monitor` as a
+real source and `parec --device=<sink>.monitor` links to the output monitor.
 
 ## Live verification (real session, real music)
 

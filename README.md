@@ -30,7 +30,7 @@ VLC, games and any desktop app.
 * **Wave Studio** is the new audio-reactive visualiser: six modes (Cinematic
   Wave, Particle Reactor, 3D Cinema Space, Spectrum Nebula, Spectrogram Flow and
   Light Wave) driven by real FFT/band/transient analysis of a passive monitor
-  capture. It only *observes* a `*.monitor` node with a second read-only
+  capture. It only *observes* a `*.monitor` source with a second read-only
   capture; it sits nowhere in the DSP path and never blocks the PipeWire audio
   thread. All visuals are decorative — the wavelength-inspired Light Wave mode
   is not an optical or spectroscopic measurement, and no mode is a certified

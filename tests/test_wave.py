@@ -300,7 +300,7 @@ def test_wave_worker_retries_failed_start(qtbot) -> None:
     def factory(new_target: str) -> ScriptedFrameTap:
         attempts["count"] += 1
         if attempts["count"] == 1:
-            raise TapError("pw-record could not be started")
+            raise TapError("monitor capture could not be started")
         return ScriptedFrameTap(new_target, None)
 
     worker = WaveWorker(lambda: "dev.monitor", tap_factory=factory)

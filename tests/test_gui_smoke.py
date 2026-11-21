@@ -116,10 +116,10 @@ class FakeController(QObject):
 
 
 def _sandbox_process_spawning(monkeypatch) -> None:
-    """Offscreen tests must never spawn pw-record against the real system."""
+    """Offscreen tests must never spawn parec against the real system."""
 
     def _deny_popen(*args, **kwargs):
-        raise OSError("pw-record is not available in offscreen tests")
+        raise OSError("parec is not available in offscreen tests")
 
     monkeypatch.setattr(tap_module.subprocess, "Popen", _deny_popen)
 

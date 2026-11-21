@@ -133,7 +133,7 @@ class EngineWorker(QObject):
 class MeterWorker(QThread):
     """Background monitor reader for the live Peak meter.
 
-    One attempt owns one :class:`LevelTap` on a ``*.monitor`` node. The loop
+    One attempt owns one :class:`LevelTap` on a ``*.monitor`` source. The loop
     asks a provider for the current target (empty = meter off), captures it,
     emits peaks, and restarts with a fresh tap when the stream ends, when the
     target disappears, or when :meth:`refresh` signals a routing change. The

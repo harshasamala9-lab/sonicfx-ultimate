@@ -117,7 +117,7 @@ _PALETTE_COLORS: dict[str, tuple[str, str]] = {
 class WaveWorker(QThread):
     """Passive monitor analysis worker.
 
-    One attempt owns one ``LevelTap`` on a ``*.monitor`` node and feeds the
+    One attempt owns one ``LevelTap`` on a ``*.monitor`` source and feeds the
     captured chunks to ``AudioAnalyzer``. Snapshots are emitted as
     ``Signal(object)``, so the GUI never reads audio in its paint thread. A
     dead capture (device unplugged, engine restart) never kills the thread:
@@ -217,7 +217,7 @@ class WaveWorker(QThread):
                 return "retarget"
             frames = tap.read_frames(timeout=self.READ_TIMEOUT_S)
             if frames is None:
-                return "dead"  # pw-record exited: reconnect below
+                return "dead"  # capture process exited: reconnect below
             if frames.size == 0:
                 continue  # silent read; keep the same analyzer state
             self.snapshot.emit(analyzer.process(frames))

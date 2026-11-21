@@ -1,14 +1,18 @@
 """Read-only monitor tap for the live Peak meter (observation only).
 
-``LevelTap`` opens one ``pw-record`` capture on the *monitor ports* of a node
-(such as ``bluez_output.XX.monitor``) and reports peaks of the raw float32
-stream. Capturing a monitor port is passive: it creates a read-only copy of
-what that node already plays and touches nothing else in the audio graph —
-no links are moved, no filter nodes are added and no DSP runs in Python.
+``LevelTap`` opens one ``parec`` capture on the PulseAudio-compatible monitor
+source of an output node (such as ``bluez_output.XX.monitor``) and reports
+peaks of the raw float32 stream. Capturing a monitor source is passive: it
+creates a read-only copy of what that sink already plays and touches nothing
+else in the audio graph — no links are moved, no filter nodes are added and no
+DSP runs in Python.
 
-Live-session lesson baked in as a guard: targeting a sink *without* the
-``.monitor`` suffix (``--target sonicfx_sink``) delivered saturated garbage in
-testing, so a tap refuses any target that is not a ``*.monitor`` node.
+Live-session lesson baked in as a guard: native PipeWire has no ``.monitor``
+node, and ``pw-record --target <sink>.monitor`` does not fail — WirePlumber
+falls back to the default *source* (the microphone), so the meter silently
+reads the room instead of the output. ``pipewire-pulse`` exposes each sink's
+monitor as a real source named ``<sink>.monitor``, which ``parec`` captures
+exactly. A tap refuses any target that is not a ``*.monitor`` source.
 """
 from __future__ import annotations
 
@@ -24,6 +28,8 @@ _SAMPLE_BYTES = 4  # float32
 _READ_FRAMES = 2048  # one read call (~43 ms of 48 kHz stereo)
 _TERMINATE_GRACE_S = 0.5
 _HEADROOM = 4.0  # +12 dBFS display headroom for over-0dB clipped monitors
+_LATENCY_MS = 100  # match the old pw-record default; keeps the meter responsive
+_PROCESS_MS = 20  # smaller server chunks, so Wave Studio gets fresh snapshots
 
 
 class TapError(RuntimeError):
@@ -54,7 +60,7 @@ def peak_levels(chunk: bytes, channels: int = 2) -> tuple[float, float]:
 
 
 class LevelTap:
-    """One ``pw-record`` monitor capture; owned by a meter worker attempt."""
+    """One ``parec`` monitor capture; owned by a meter worker attempt."""
 
     def __init__(
         self,
@@ -62,12 +68,12 @@ class LevelTap:
         *,
         channels: int = 2,
         rate: int = 48_000,
-        executable: str = "pw-record",
+        executable: str = "parec",
     ) -> None:
         if not target.endswith(".monitor"):
             raise TapError(
-                "level taps must capture a '*.monitor' node; "
-                f"{target!r} would report saturated garbage"
+                "level taps must capture a '*.monitor' source; "
+                f"{target!r} is not an output monitor"
             )
         self._target = target
         self._channels = channels
@@ -81,21 +87,24 @@ class LevelTap:
         *,
         channels: int = 2,
         rate: int = 48_000,
-        executable: str = "pw-record",
+        executable: str = "parec",
     ) -> list[str]:
-        """Exact capture argv: monitor target, interleaved float32 on stdout."""
+        """Exact capture argv: monitor source, interleaved float32 on stdout."""
         return [
             executable,
-            "--target",
+            "--device",
             target,
             "--format",
-            "f32",
+            "float32le",
             "--channels",
             str(channels),
             "--rate",
             str(rate),
-            "--raw",
-            "-",  # payload on stdout only; pw-record never writes files here
+            "--latency-msec",
+            str(_LATENCY_MS),
+            "--process-time-msec",
+            str(_PROCESS_MS),
+            "--raw",  # payload on stdout only; parec never writes files here
         ]
 
     def start(self) -> None:

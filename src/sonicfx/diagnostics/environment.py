@@ -132,7 +132,7 @@ def _check_versions() -> dict[str, Check]:
 
 def _check_tools() -> dict[str, Check]:
     tools = ["pw-cli", "wpctl", "pw-dump", "pw-top", "pw-link", "pw-loopback", "pw-metadata",
-             "pactl", "gcc", "cmake", "make"]
+             "parec", "pactl", "gcc", "cmake", "make"]
     out: dict[str, Check] = {}
     for t in tools:
         path = _which(t)

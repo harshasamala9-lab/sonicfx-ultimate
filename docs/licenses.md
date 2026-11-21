@@ -17,7 +17,7 @@ third-party binary is bundled in this repository.
 | Zam-plugins (LV2) | GPL-3.0+ | ZaMaximX2/comp limiter, gate (fallbacks) | `zam-plugins` |
 | Bauer bs2b LADSPA | GPL-2.0+ & MIT | headphone crossfeed algorithm | `bs2b-ladspa` |
 | amb-plugins | GPL-2.0+ | ambisonic helper experiments (optional) | `amb-plugins` |
-| pulseaudio-utils (`pactl`) | LGPL-2.1+ | diagnostics convenience | `pulseaudio-utils` |
+| pulseaudio-utils (`parec`, `pactl`) | LGPL-2.1+ | output-monitor capture for the Peak meter and Wave Studio; diagnostics convenience | `pulseaudio-utils` |
 | Equalizer APO 1.4.2 | GPL-2.0 | Windows real-time APO/DSP backend (separate native process) | official SourceForge installer |
 | soundcard | BSD-3-Clause | optional WASAPI loopback peak meter on Windows | pip wheel (`soundcard`) |
 | PySide6 6.12 | LGPL-3.0 | Qt6 desktop GUI bindings | pip wheel (`PySide6`) |

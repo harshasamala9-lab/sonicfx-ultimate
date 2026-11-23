@@ -13,6 +13,7 @@ from sonicfx.pipewire.chain import ChainSpec, ChainSpecError, render_chain_conf
 from sonicfx.pipewire.daemon import ChainDaemon
 from sonicfx.pipewire.spatial import (
     RoomSize,
+    SpatialLayout,
     SpatialMode,
     SpatialSpec,
     ensure_room_ir,
@@ -39,6 +40,7 @@ def _spec(
     amount: float = 0.75,
     room_ir: str | None = None,
     limiter: bool = True,
+    layout: SpatialLayout = SpatialLayout.HEIGHT_714,
 ) -> SpatialSpec:
     return SpatialSpec(
         mode=mode,
@@ -47,6 +49,7 @@ def _spec(
         sofa_path=str(sofa) if sofa is not None else None,
         room_ir=room_ir,
         limiter=limiter,
+        layout=layout,
     )
 
 
@@ -112,9 +115,18 @@ class TestSpatialSpec:
         spec = _spec(sofa)
         assert spec.mode is SpatialMode.BINAURAL
         assert spec.room is RoomSize.MEDIUM
+        assert spec.layout is SpatialLayout.HEIGHT_714
         assert spec.amount == pytest.approx(0.75)
         assert "Headphones" in spec.mode.label
         assert "Medium" in spec.room.label
+        assert "7.1.4" in spec.layout.label
+
+    def test_surround_71_layout_is_height_free(self) -> None:
+        spec = _spec(layout=SpatialLayout.SURROUND_71)
+        assert spec.layout.value == "7.1"
+        assert spec.layout.speaker_count == 8
+        assert SpatialLayout.HEIGHT_714.speaker_count == 12
+        assert "no height" in spec.layout.label
 
     @pytest.mark.parametrize("amount", [-0.1, 1.1, float("nan"), float("inf")])
     def test_amount_is_bounded(self, amount) -> None:
@@ -161,6 +173,9 @@ class TestChainValidation:
         changed_amount = ChainSpec(spatial=_spec(sofa, amount=0.5))
         changed_room = ChainSpec(spatial=_spec(sofa, room=RoomSize.LARGE))
         changed_limiter = ChainSpec(spatial=_spec(sofa, limiter=False))
+        changed_layout = ChainSpec(
+            spatial=_spec(sofa, layout=SpatialLayout.SURROUND_71)
+        )
         assert base.fingerprint() == same.fingerprint()
         assert len(
             {
@@ -168,8 +183,9 @@ class TestChainValidation:
                 changed_amount.fingerprint(),
                 changed_room.fingerprint(),
                 changed_limiter.fingerprint(),
+                changed_layout.fingerprint(),
             }
-        ) == 4
+        ) == 5
 
     def test_room_ir_does_not_change_graph_fingerprint(self, sofa) -> None:
         first = ChainSpec(spatial=_spec(sofa, room_ir="/tmp/a.wav"))
@@ -199,6 +215,27 @@ class TestRender:
         assert "safetyL" not in conf
         assert 'node.name        = "sonicfx_sink"' in conf
         assert 'sonicfx.generation = "4"' in conf
+
+    def test_cinema_71_topology_has_no_height_feeds(self, sofa, tmp_path) -> None:
+        room = tmp_path / "room.wav"
+        spec = ChainSpec(
+            spatial=_spec(
+                sofa,
+                layout=SpatialLayout.SURROUND_71,
+                room_ir=str(room),
+            ),
+            bands=get_preset("cinema_spatial").bands,
+        )
+        conf = render_chain_conf(spec, generation=5)
+        # Seven HRTF-rendered bed speakers plus the non-spatialised LFE.
+        assert conf.count("type = sofa") == 7
+        for name in ("TFL", "TFR", "TBL", "TBR"):
+            assert f"spk{name}" not in conf
+        for name in ("FL", "FR", "FC", "SL", "SR", "BL", "BR"):
+            assert f"name = spk{name}" in conf
+        assert "7.1 layout" in conf
+        assert "name = lfe2Lp" in conf
+        assert 'outputs = [ "lim:Output 1" "lim:Output 2" ]' in conf
 
     def test_speaker_topology(self, tmp_path) -> None:
         room = tmp_path / "room.wav"

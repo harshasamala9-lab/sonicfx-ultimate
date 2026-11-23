@@ -18,8 +18,9 @@ VLC, games and any desktop app.
   deep bass, focused dialogue and airy highs. It is not object audio and is not
   a Dolby Cinema/Atmos implementation.
 * **Cinema Spatial** is the Linux native virtualiser: a virtual 7.1.4-style
-  HRTF ring for headphones and transaural width/room processing for stereo
-  speakers. It is an upmix effect, not Dolby Atmos or object audio. See
+  HRTF ring or a height-free 7.1 bed for headphones, plus transaural
+  width/room processing for stereo speakers. It is an upmix effect, not Dolby
+  Atmos or object audio. See
   [`docs/cinema-spatial.md`](docs/cinema-spatial.md).
 * **Headphones** uses the same measured-SOFA binaural HRTF stage on Linux, but
   pins the mode to binaural so it works on any stereo output even when device

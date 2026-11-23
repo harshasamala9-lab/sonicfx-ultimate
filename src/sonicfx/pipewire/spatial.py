@@ -7,8 +7,9 @@ settings, finds a freely licensed SOFA file and generates the room response
 used by the convolver stages.
 
 No Dolby/Atmos branding or object-audio claim belongs here.  The binaural mode
-is a virtual 7.1.4-style loudspeaker layout rendered with measured HRTFs; the
-speaker mode is a transaural/ambience virtualiser for two loudspeakers.
+renders a virtual loudspeaker bed with measured HRTFs; the speaker mode is a
+transaural/ambience virtualiser for two loudspeakers.  The bed can be the
+existing 7.1.4-style layout or a height-free 7.1 layout.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from pathlib import Path
 __all__ = [
     "DEFAULT_SOFA_CANDIDATES",
     "RoomSize",
+    "SpatialLayout",
     "SpatialMode",
     "SpatialSpec",
     "ensure_room_ir",
@@ -67,6 +69,31 @@ class SpatialMode(StrEnum):
         }[self]
 
 
+class SpatialLayout(StrEnum):
+    """Virtual loudspeaker bed used by the binaural renderer.
+
+    ``HEIGHT_714`` keeps the original 7.1.4-style ring with four height feeds.
+    ``SURROUND_71`` is the height-free 7.1 bed: front L/R/C, side L/R, rear
+    L/R and LFE.  Neither value is a Dolby/Atmos bed or a discrete output
+    format; both are rendered to the same stereo output.
+    """
+
+    HEIGHT_714 = "7.1.4"
+    SURROUND_71 = "7.1"
+
+    @property
+    def label(self) -> str:
+        return {
+            SpatialLayout.HEIGHT_714: "7.1.4 · height",
+            SpatialLayout.SURROUND_71: "7.1 · no height",
+        }[self]
+
+    @property
+    def speaker_count(self) -> int:
+        """Number of virtual feeds, including LFE."""
+        return 8 if self is SpatialLayout.SURROUND_71 else 12
+
+
 class RoomSize(StrEnum):
     """Preset room characters; values feed the synthetic room response."""
 
@@ -89,7 +116,9 @@ class SpatialSpec:
 
     ``mode`` must be resolved before rendering: AUTO is a controller/UI choice,
     not a graph choice.  ``sofa_path`` is required for BINAURAL; speaker mode
-    does not use HRTFs.  ``room_ir`` is filled by the supervised daemon after
+    does not use HRTFs.  ``layout`` selects the virtual bed used by binaural
+    mode; speaker mode ignores it because that renderer is a two-channel
+    transaural effect.  ``room_ir`` is filled by the supervised daemon after
     it has generated/cached the stereo room WAV.
     """
 
@@ -99,10 +128,12 @@ class SpatialSpec:
     sofa_path: str | None = None
     room_ir: str | None = None
     limiter: bool = True
+    layout: SpatialLayout = SpatialLayout.HEIGHT_714
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "mode", SpatialMode(self.mode))
         object.__setattr__(self, "room", RoomSize(self.room))
+        object.__setattr__(self, "layout", SpatialLayout(self.layout))
         if self.mode is SpatialMode.AUTO:
             raise ValueError("SpatialSpec.mode must be resolved to binaural or speaker")
         if not math.isfinite(self.amount) or not 0.0 <= self.amount <= 1.0:
@@ -140,6 +171,7 @@ class SpatialSpec:
         """Values that change the rendered graph or its design."""
         return {
             "mode": self.mode.value,
+            "layout": self.layout.value,
             "room": self.room.value,
             "amount": round(self.amount, 6),
             "sofa_path": self.sofa_path,

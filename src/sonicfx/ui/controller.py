@@ -39,6 +39,7 @@ from sonicfx.pipewire.chain import ChainSpec
 from sonicfx.pipewire.routing import DefaultSinkRouter, RoutingError
 from sonicfx.pipewire.spatial import (
     RoomSize,
+    SpatialLayout,
     SpatialMode,
     SpatialSpec,
     find_sofa_file,
@@ -85,6 +86,8 @@ class SpatialUiState:
     #: The active preset owns the mode (for example the Headphones preset is
     #: always binaural).  The window disables the mode selector in that case.
     fixed_mode: bool = False
+    #: Virtual bed used by binaural mode: ``"7.1.4"`` or ``"7.1"``.
+    layout: str = "7.1.4"
 
     @property
     def effective_label(self) -> str:
@@ -284,6 +287,12 @@ class Controller(QObject):
             room if room in {item.value for item in RoomSize} else RoomSize.MEDIUM.value
         )
         self._spatial_amount = max(0, min(100, self._read_int("spatial_amount", 75)))
+        layout = self._read_str("spatial_layout", SpatialLayout.HEIGHT_714.value)
+        self._spatial_layout = (
+            layout
+            if layout in {item.value for item in SpatialLayout}
+            else SpatialLayout.HEIGHT_714.value
+        )
         self._sinks: list[SinkInfo] = []
         self._sofa_path = find_sofa_file()
         self._limiter_installed = limiter_available()
@@ -382,6 +391,10 @@ class Controller(QObject):
         return self._spatial_amount
 
     @property
+    def spatial_layout(self) -> str:
+        return self._spatial_layout
+
+    @property
     def spatial_available(self) -> bool:
         return self._sofa_path is not None
 
@@ -420,6 +433,7 @@ class Controller(QObject):
             available=self.spatial_available,
             limiter=self._limiter_installed,
             fixed_mode=fixed,
+            layout=self._spatial_layout,
         )
 
     def login_autostart_enabled(self) -> bool:
@@ -620,6 +634,21 @@ class Controller(QObject):
         self.spatial_changed.emit(self.spatial_state())
         if self._running:
             self._schedule_apply()
+
+    def set_spatial_layout(self, layout: str) -> None:
+        """Choose the virtual bed: the original 7.1.4 ring or a 7.1 bed."""
+        try:
+            value = SpatialLayout(layout)
+        except ValueError:
+            return
+        if value.value == self._spatial_layout:
+            return
+        self._spatial_layout = value.value
+        self._settings.setValue("spatial_layout", self._spatial_layout)
+        self.spatial_changed.emit(self.spatial_state())
+        if self._running:
+            self._schedule_apply()
+        log.info("spatial layout: %s", self._spatial_layout)
 
     def set_output(self, name: str) -> None:
         if not name or name == self._output:
@@ -895,6 +924,7 @@ class Controller(QObject):
                 amount=self._spatial_amount / 100.0,
                 sofa_path=str(sofa) if sofa is not None else None,
                 limiter=self._limiter_installed,
+                layout=SpatialLayout(self._spatial_layout),
             )
         return ChainSpec(
             bands=self._bands,

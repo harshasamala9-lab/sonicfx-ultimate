@@ -299,41 +299,55 @@ class MainWindow(QMainWindow):
         self._spatial_mode_combo.addItem("Auto (from device)", "auto")
         self._spatial_mode_combo.addItem("Headphones · binaural", "binaural")
         self._spatial_mode_combo.addItem("Stereo speakers · transaural", "speaker")
-        self._spatial_mode_combo.setMinimumWidth(190)
+        self._spatial_mode_combo.setMinimumWidth(175)
         self._spatial_mode_combo.setAccessibleName("Spatial output mode")
         controls.addWidget(self._spatial_mode_combo)
 
+        layout_label = QLabel("Layout")
+        layout_label.setObjectName("StatCaption")
+        controls.addWidget(layout_label)
+        self._spatial_layout_combo = QComboBox()
+        self._spatial_layout_combo.addItem("7.1.4 · height", "7.1.4")
+        self._spatial_layout_combo.addItem("7.1 · no height", "7.1")
+        self._spatial_layout_combo.setMinimumWidth(140)
+        self._spatial_layout_combo.setAccessibleName("Virtual speaker layout")
+        controls.addWidget(self._spatial_layout_combo)
+        controls.addStretch(1)
+        layout.addLayout(controls)
+
+        controls_room = QHBoxLayout()
+        controls_room.setSpacing(8)
         room_label = QLabel("Room")
         room_label.setObjectName("StatCaption")
-        controls.addWidget(room_label)
+        controls_room.addWidget(room_label)
         self._spatial_room_combo = QComboBox()
         self._spatial_room_combo.addItem("Small room", "small")
         self._spatial_room_combo.addItem("Medium room", "medium")
         self._spatial_room_combo.addItem("Large cinema", "large")
         self._spatial_room_combo.setMinimumWidth(125)
         self._spatial_room_combo.setAccessibleName("Spatial room size")
-        controls.addWidget(self._spatial_room_combo)
+        controls_room.addWidget(self._spatial_room_combo)
 
         amount_label = QLabel("Immersion")
         amount_label.setObjectName("StatCaption")
-        controls.addWidget(amount_label)
+        controls_room.addWidget(amount_label)
         self._spatial_amount = QSlider(Qt.Orientation.Horizontal)
         self._spatial_amount.setRange(0, 100)
         self._spatial_amount.setValue(75)
         self._spatial_amount.setMinimumWidth(130)
         self._spatial_amount.setAccessibleName("Spatial immersion amount")
-        controls.addWidget(self._spatial_amount, 1)
+        controls_room.addWidget(self._spatial_amount, 1)
         self._spatial_amount_value = QLabel("75%")
         self._spatial_amount_value.setObjectName("Muted")
         self._spatial_amount_value.setMinimumWidth(38)
-        controls.addWidget(self._spatial_amount_value)
-        layout.addLayout(controls)
+        controls_room.addWidget(self._spatial_amount_value)
+        layout.addLayout(controls_room)
 
         self._spatial_hint = QLabel(
-            "Headphones: measured HRTF over a virtual 7.1.4 ring. Speakers: "
-            "transaural width and room acoustics. The Headphones preset pins "
-            "this stage to binaural on every output. This is virtualisation, "
-            "not object audio."
+            "Headphones: measured HRTF over a virtual 7.1.4 or 7.1 bed. "
+            "Speakers: transaural width and room acoustics. The Headphones "
+            "preset pins this stage to binaural on every output. This is "
+            "virtualisation, not object audio."
         )
         self._spatial_hint.setObjectName("Faint")
         self._spatial_hint.setWordWrap(True)
@@ -500,6 +514,9 @@ class MainWindow(QMainWindow):
         if self._supports_spatial:
             self._spatial_mode_combo.currentIndexChanged.connect(
                 self._spatial_mode_changed
+            )
+            self._spatial_layout_combo.currentIndexChanged.connect(
+                self._spatial_layout_changed
             )
             self._spatial_room_combo.currentIndexChanged.connect(
                 self._spatial_room_changed
@@ -675,6 +692,8 @@ class MainWindow(QMainWindow):
             return
         self._spatial_card.setVisible(bool(state.enabled))
         fixed = bool(getattr(state, "fixed_mode", False))
+        layout = str(getattr(state, "layout", "7.1.4"))
+        binaural = state.effective_mode == "binaural"
         self._spatial_title.setText("Headphone HRTF" if fixed else "Cinema Spatial")
         self._spatial_mode_combo.setEnabled(not fixed)
         self._spatial_mode_combo.setToolTip(
@@ -683,11 +702,21 @@ class MainWindow(QMainWindow):
             if fixed
             else "Choose Auto, Headphones · binaural, or Stereo speakers."
         )
+        self._spatial_layout_combo.setEnabled(binaural)
+        self._spatial_layout_combo.setToolTip(
+            "Virtual bed used by the headphone HRTF renderer."
+            if binaural
+            else "The 7.1 bed applies to Headphones · binaural. Discrete 7.1 "
+            "speaker output is not implemented yet."
+        )
         self._updating = True
         try:
             index = self._spatial_mode_combo.findData(state.mode)
             if index >= 0:
                 self._spatial_mode_combo.setCurrentIndex(index)
+            index = self._spatial_layout_combo.findData(layout)
+            if index >= 0:
+                self._spatial_layout_combo.setCurrentIndex(index)
             index = self._spatial_room_combo.findData(state.room)
             if index >= 0:
                 self._spatial_room_combo.setCurrentIndex(index)
@@ -699,10 +728,15 @@ class MainWindow(QMainWindow):
         self._spatial_available.setText(
             "" if state.available else "HRTF file not found"
         )
-        if state.effective_mode == "binaural":
+        if binaural:
             if state.available:
+                bed = (
+                    "virtual 7.1 bed (no height channels)"
+                    if layout == "7.1"
+                    else "virtual 7.1.4 ring"
+                )
                 hint = (
-                    "Headphones: measured SOFA HRTF, virtual 7.1.4 ring and a "
+                    f"Headphones: measured SOFA HRTF over a {bed} and a "
                     "synthetic room. Keep the volume moderate; HRTF peaks can "
                     "be intense."
                 )
@@ -722,7 +756,8 @@ class MainWindow(QMainWindow):
             hint = (
                 "Stereo speakers: transaural width, lateral early reflections "
                 "and a synthetic room. Best in the near-field sweet spot; true "
-                "rear/height needs headphones or a multichannel receiver."
+                "rear/height needs headphones or a multichannel receiver. "
+                "The 7.1 layout applies to headphone binaural mode."
             )
         if not state.limiter:
             hint += (
@@ -737,6 +772,13 @@ class MainWindow(QMainWindow):
         mode = self._spatial_mode_combo.currentData()
         if isinstance(mode, str):
             self._c.set_spatial_mode(mode)
+
+    def _spatial_layout_changed(self, _index: int) -> None:
+        if self._updating:
+            return
+        layout = self._spatial_layout_combo.currentData()
+        if isinstance(layout, str):
+            self._c.set_spatial_layout(layout)
 
     def _spatial_room_changed(self, _index: int) -> None:
         if self._updating:

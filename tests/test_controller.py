@@ -343,6 +343,7 @@ def test_cinema_spatial_auto_resolves_speaker_and_builds_spec(
     assert state.effective_mode == "speaker"
     assert state.room == "medium"
     assert state.amount == 75
+    assert state.layout == "7.1.4"
 
     with qtbot.waitSignal(ctrl.status_changed, timeout=4_000):
         ctrl.start_engine()
@@ -352,6 +353,7 @@ def test_cinema_spatial_auto_resolves_speaker_and_builds_spec(
     assert spec.spatial.mode.value == "speaker"
     assert spec.spatial.room.value == "medium"
     assert spec.spatial.amount == pytest.approx(0.75)
+    assert spec.spatial.layout.value == "7.1.4"
     assert spec.spatial.limiter is ctrl._limiter_installed
 
 
@@ -365,13 +367,40 @@ def test_spatial_controls_emit_and_persist(qtbot, controller) -> None:
         ctrl.set_spatial_amount(150)
     with qtbot.waitSignal(ctrl.spatial_changed, timeout=2_000):
         ctrl.set_spatial_mode("speaker")
+    with qtbot.waitSignal(ctrl.spatial_changed, timeout=2_000):
+        ctrl.set_spatial_layout("7.1")
 
     assert ctrl.spatial_room == "large"
     assert ctrl.spatial_amount == 100
     assert ctrl.spatial_mode == "speaker"
+    assert ctrl.spatial_layout == "7.1"
     assert ctrl._settings.value("spatial_room") == "large"
     assert int(ctrl._settings.value("spatial_amount")) == 100
     assert ctrl._settings.value("spatial_mode") == "speaker"
+    assert ctrl._settings.value("spatial_layout") == "7.1"
+
+
+def test_cinema_71_layout_reaches_the_chain_spec(
+    qtbot, controller, monkeypatch, tmp_path
+) -> None:
+    ctrl, engine, _router = controller
+    ctrl.select_preset("cinema_spatial")
+    sofa = tmp_path / "custom.sofa"
+    sofa.write_bytes(b"SOFA")
+    monkeypatch.setattr(controller_module, "find_sofa_file", lambda: sofa)
+
+    with qtbot.waitSignal(ctrl.spatial_changed, timeout=2_000):
+        ctrl.set_spatial_mode("binaural")
+    with qtbot.waitSignal(ctrl.spatial_changed, timeout=2_000):
+        ctrl.set_spatial_layout("7.1")
+
+    with qtbot.waitSignal(ctrl.status_changed, timeout=4_000):
+        ctrl.start_engine()
+
+    spec = engine.start_calls[-1][0]
+    assert spec.spatial is not None
+    assert spec.spatial.layout.value == "7.1"
+    assert spec.spatial.sofa_path == str(sofa)
 
 
 def test_binaural_mode_requires_and_uses_a_sofa(

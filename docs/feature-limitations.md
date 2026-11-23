@@ -15,8 +15,9 @@ it. SonicFX therefore does **not** decode Atmos, does not claim Atmos
 compatibility, and does not label any mode as Dolby.
 
 What SonicFX does provide on Linux is **Cinema Spatial**, a native PipeWire
-virtualiser. On headphones it renders a virtual 7.1.4-style ring (front, side,
-rear and four height feeds) through a measured SOFA HRTF and a synthetic room
+virtualiser. On headphones it renders either the original virtual 7.1.4-style
+ring (front, side, rear and four height feeds) or a height-free virtual 7.1 bed
+(front, side, rear and LFE) through a measured SOFA HRTF and a synthetic room
 response. On stereo speakers it uses transaural width, decorrelated ambience,
 early reflections and a simplified crosstalk-cancellation matrix. It is an
 upmix/virtualisation effect, not an object-audio decoder, and it cannot recover
@@ -43,12 +44,15 @@ being a two-channel effect:
 
 | Mode | What it does | What it does not do |
 |---|---|---|
-| Headphones · binaural | 11 virtual speaker feeds (7.1.4-style) convolved with a measured MIT KEMAR SOFA HRTF; band-limited centre extraction; bass management; decorrelated rear/height feeds; synthetic room | Personalised HRTF, head tracking, object rendering, discrete 7.1.4 input |
+| Headphones · binaural, 7.1.4 layout | 11 virtual speaker feeds (7.1.4-style) convolved with a measured MIT KEMAR SOFA HRTF; band-limited centre extraction; bass management; decorrelated rear/height feeds; synthetic room | Personalised HRTF, head tracking, object rendering, discrete 7.1.4 input |
+| Headphones · binaural, 7.1 layout | 7 virtual bed feeds plus LFE (no height) through the same SOFA HRTF, centre extraction, bass management and synthetic room | Height cues, personalised HRTF, object rendering, discrete 7.1 input |
 | Stereo speakers · transaural | Mid/side ambience, lateral early reflections, synthetic room, and a delayed band-limited negative crossfeed with makeup gain | True rear/height speakers, a wide sweet spot, or object audio |
 | Auto | Picks binaural for headphone/headset metadata and speaker mode for speakers/HDMI | A guarantee when PipeWire metadata is wrong; manual override is always available |
 
-The 7.1.4 label describes the **virtual layout**, not twelve physical outputs
-and not an Atmos bed. The room response is synthetic, not a measured venue.
+The 7.1.4 and 7.1 labels describe **virtual layouts**, not twelve or eight
+physical outputs and not an Atmos bed. The room response is synthetic, not a
+measured venue. The 7.1 layout removes the height feeds; it does not add
+discrete multichannel output.
 
 ## Legitimate claims (verified against live PipeWire 1.6.2 DSP)
 
@@ -62,8 +66,9 @@ and not an Atmos bed. The room response is synthetic, not a measured venue.
   not a measurement-based room replication.
 * Look-ahead limiting and compression for loudness/speaker safety.
 * Native SOFA HRTF binaural virtualisation with the freely licensed MIT KEMAR
-  dataset (`libmysofa1`), 11 virtual speaker feeds, band-limited centre
-  extraction, bass management and all-pass decorrelation.
+  dataset (`libmysofa1`), selectable 11-feed 7.1.4-style or 8-feed height-free
+  7.1 virtual beds, band-limited centre extraction, bass management and
+  all-pass decorrelation.
 * Convolver-based room/ambience processing using our own deterministic synthetic
   stereo IRs (explicit direct path, asymmetric early reflections, common-mid
   tail with controlled side spread).

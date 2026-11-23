@@ -107,7 +107,7 @@ after the operating system.
 The 8 GB / 4 GB figures cover installation and normal stereo EQ use. They do
 not make the app a Dolby Cinema/Atmos processor. Cinema Immersion is a stereo
 tonal curve (bass, dialogue presence, air). Cinema Spatial is a two-channel
-upmix/virtualiser: HRTF binaural on headphones or transaural processing on
-stereo speakers. Neither can reconstruct object audio or a discrete surround
-mix. See [`feature-limitations.md`](feature-limitations.md) and
+upmix/virtualiser: HRTF binaural on headphones (7.1.4 or height-free 7.1
+virtual bed) or transaural processing on stereo speakers. Neither can
+reconstruct object audio or a discrete surround mix. See [`feature-limitations.md`](feature-limitations.md) and
 [`cinema-spatial.md`](cinema-spatial.md).

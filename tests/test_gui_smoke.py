@@ -226,6 +226,7 @@ class SpatialFakeController(FakeController):
         self._spatial_mode = "auto"
         self._spatial_room = "medium"
         self._spatial_amount = 75
+        self._spatial_layout = "7.1.4"
         self.spatial_calls: list[tuple[str, object]] = []
 
     def _state(self) -> SpatialUiState:
@@ -243,6 +244,7 @@ class SpatialFakeController(FakeController):
             available=True,
             limiter=True,
             fixed_mode=fixed,
+            layout=self._spatial_layout,
         )
 
     def bootstrap(self) -> None:
@@ -269,6 +271,11 @@ class SpatialFakeController(FakeController):
         self.spatial_calls.append(("amount", int(amount)))
         self.spatial_changed.emit(self._state())
 
+    def set_spatial_layout(self, layout: str) -> None:
+        self._spatial_layout = layout
+        self.spatial_calls.append(("layout", layout))
+        self.spatial_changed.emit(self._state())
+
 
 def _spatial_window(qtbot, monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
@@ -289,6 +296,8 @@ def test_spatial_card_visible_for_cinema_spatial(qtbot, monkeypatch, tmp_path) -
     assert window._spatial_card.isVisible() is True
     assert window._spatial_effective.text() == "Stereo speakers · transaural"
     assert window._spatial_mode_combo.currentData() == "auto"
+    assert window._spatial_layout_combo.currentData() == "7.1.4"
+    assert window._spatial_layout_combo.isEnabled() is False  # speaker effective
     assert window._spatial_room_combo.currentData() == "medium"
     assert window._spatial_amount.value() == 75
     assert window._spatial_amount_value.text() == "75%"
@@ -301,17 +310,24 @@ def test_spatial_controls_call_controller(qtbot, monkeypatch, tmp_path) -> None:
 
     index = window._spatial_mode_combo.findData("binaural")
     window._spatial_mode_combo.setCurrentIndex(index)
+    QApplication.processEvents()
+    assert window._spatial_layout_combo.isEnabled() is True
+
+    index = window._spatial_layout_combo.findData("7.1")
+    window._spatial_layout_combo.setCurrentIndex(index)
     index = window._spatial_room_combo.findData("large")
     window._spatial_room_combo.setCurrentIndex(index)
     window._spatial_amount.setValue(40)
     QApplication.processEvents()
 
     assert ("mode", "binaural") in controller.spatial_calls
+    assert ("layout", "7.1") in controller.spatial_calls
     assert ("room", "large") in controller.spatial_calls
     assert ("amount", 40) in controller.spatial_calls
     assert window._spatial_amount_value.text() == "40%"
     assert window._spatial_effective.text() == "Headphones · binaural"
     assert "Headphones" in window._spatial_hint.text()
+    assert "no height" in window._spatial_hint.text()
 
 
 def test_spatial_card_hides_for_tonal_preset(qtbot, monkeypatch, tmp_path) -> None:

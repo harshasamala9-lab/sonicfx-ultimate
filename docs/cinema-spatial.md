@@ -12,6 +12,9 @@ decoder and not a discrete 7.1.4 processor.
 2. The **Cinema Spatial** card appears:
    * **Mode** — `Auto`, `Headphones · binaural`, or `Stereo speakers ·
      transaural`.
+   * **Layout** — `7.1.4 · height` (the original 11-feed ring) or `7.1 · no
+     height` (seven bed feeds plus LFE). The selector applies to the headphone
+     binaural renderer; speaker mode is a two-channel transaural effect.
    * **Room** — small room, medium room, or large cinema (changes decay,
      predelay and synthetic-room wet level).
    * **Immersion** — 0–100 %, scaling the side/rear/height feeds and the
@@ -43,7 +46,11 @@ shared presets. Equalizer APO has no SOFA HRTF stage.
 
 ### Binaural (headphones)
 
-* 11 virtual feeds: front L/R/C, side L/R, rear L/R and four height feeds.
+* `7.1.4` layout: 11 virtual feeds — front L/R/C, side L/R, rear L/R and four
+  height feeds.
+* `7.1` layout: 8 virtual feeds — front L/R/C, side L/R, rear L/R and LFE. The
+  four height feeds are not generated, so there are no height cues; this is a
+  height-free virtual bed, not a discrete 7.1 output.
 * Each feed is rendered by PipeWire's native SOFA `spatializer` using the
   measured **MIT KEMAR** HRTF (`/usr/share/libmysofa/MIT_KEMAR_normal_pinna.sofa`).
 * A band-limited centre (120 Hz–7 kHz) is extracted from the mid signal and
@@ -76,7 +83,7 @@ shared presets. Equalizer APO has no SOFA HRTF stage.
 | PipeWire 1.6.x with `filter-chain`, `sofa`, `convolver`, `delay`, `biquad`, `mixer` | native real-time DSP |
 | `libmysofa1` | SOFA reader and the MIT KEMAR dataset |
 | `swh-plugins` | `fastLookaheadLimiter`; without it the graph uses fixed 0.55× headroom |
-| Stereo output | the graph is stereo in/out; multichannel hardware needs a separate downmix |
+| Stereo output | the graph is stereo in/out; the 7.1 layout is virtual, not a discrete 8-channel output |
 
 Install on Ubuntu/Mint/Debian:
 
@@ -106,8 +113,10 @@ file.
   recovered from a stereo mix.
 * No discrete 5.1/7.1 input handling: PipeWire/the source has already folded
   the programme to stereo before this stage.
+* No discrete 7.1 speaker output yet: the 7.1 layout is a virtual headphone
+  bed rendered to stereo. A real 8-channel path is a separate future feature.
 * No personalised HRTF, head tracking, or measured room correction.
-* No claim that the virtual 7.1.4 layout equals twelve physical speakers.
+* No claim that the virtual 7.1.4 or 7.1 layouts equal physical speakers.
 * No cloud, account, telemetry or runtime download.
 
 See [`feature-limitations.md`](feature-limitations.md) for the full statement.

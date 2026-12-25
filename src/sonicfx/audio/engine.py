@@ -85,22 +85,26 @@ class Engine:
         if output is None:
             output = self._output
         prepared = self._prepare(spec, output)
-        if (
+        reuse_graph = (
             self._spec is not None
             and prepared.fingerprint() == self._spec.fingerprint()
             and output == self._output
             and self._daemon.status().running
-        ):
-            return self.status()
+        )
         started = time.perf_counter()
         try:
-            status, _daemon_gap = self._daemon.restart(prepared)
+            if reuse_graph:
+                # The output can be republished under the old node name.
+                # Reconcile only missing links, keeping the DSP histories.
+                status = self._daemon.status()
+            else:
+                status, _daemon_gap = self._daemon.restart(prepared)
             self._wire(prepared, output)
         except (DaemonError, wiring.WiringError) as exc:
             raise self._abort(exc, "could not apply the audio settings") from exc
         self._spec = prepared
         self._output = output
-        self._gap_ms = (time.perf_counter() - started) * 1_000.0
+        self._gap_ms = None if reuse_graph else (time.perf_counter() - started) * 1_000.0
         self._last_error = None
         return self._status(status)
 
@@ -146,7 +150,11 @@ class Engine:
     ) -> tuple[tuple[str, str], ...]:
         if output is None:
             return ()
-        pairs = wiring.link_playback(spec.playback_name, output)
+        pairs = wiring.link_playback(
+            spec.playback_name,
+            output,
+            positions=spec.playback_positions,
+        )
         return tuple((pair.source, pair.target) for pair in pairs)
 
     def _abort(

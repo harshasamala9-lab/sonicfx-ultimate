@@ -1,8 +1,8 @@
 # SonicFX Ultimate - Windows installer
 #
 # Target: Windows 10/11 x64, 8 GB RAM, 4 GB free disk.
-# Installs: Python 3.12 (if needed), Equalizer APO 1.4.2 (if needed), the
-# SonicFX app in a local venv, a Startup launcher and Start Menu shortcut.
+# Uses uv and uv.lock when available, otherwise Python 3.12 and venv.
+# Installs Equalizer APO 1.4.2 (if needed), SonicFX and the desktop launchers.
 #
 # Run from an elevated PowerShell:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install-windows.ps1
@@ -235,10 +235,15 @@ if ($LocalSource) {
         throw 'The downloaded archive did not contain pyproject.toml.'
     }
 }
+$uv = Get-Command uv.exe -CommandType Application -ErrorAction SilentlyContinue
+if ($uv -and -not (Test-Path -LiteralPath (Join-Path $source 'uv.lock'))) {
+    throw 'The SonicFX source is missing uv.lock. Use a complete checkout.'
+}
 New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-foreach ($item in @('src', 'scripts', 'docs', 'pyproject.toml', 'README.md', 'LICENSE')) {
+$InstallDir = (Resolve-Path -LiteralPath $InstallDir).Path
+foreach ($item in @('src', 'scripts', 'docs', 'pyproject.toml', 'uv.lock', 'README.md', 'LICENSE')) {
     $sourceItem = Join-Path $source $item
-    if (Test-Path -LiteralPath $sourceItem) {
+    if ($source -ne $InstallDir -and (Test-Path -LiteralPath $sourceItem)) {
         $targetItem = Join-Path $InstallDir $item
         if (Test-Path -LiteralPath $targetItem) {
             Remove-Item -LiteralPath $targetItem -Recurse -Force
@@ -248,21 +253,32 @@ foreach ($item in @('src', 'scripts', 'docs', 'pyproject.toml', 'README.md', 'LI
 }
 Write-Ok "Source at $InstallDir"
 
-Write-Step 'Preparing Python'
-$python = Find-Python
-if (-not $python) {
-    $python = Install-Python
-} else {
-    Write-Ok "Using $python"
-}
+Write-Step 'Preparing the isolated Python environment'
 $venv = Join-Path $InstallDir '.venv'
-if (Test-Path -LiteralPath $venv) {
-    Remove-Item -LiteralPath $venv -Recurse -Force
+if ($uv) {
+    # A caller's UV_PROJECT_ENVIRONMENT must never redirect the installation
+    # away from the pythonw.exe used by the shortcuts and login launcher.
+    $previousEnv = $env:UV_PROJECT_ENVIRONMENT
+    try {
+        $env:UV_PROJECT_ENVIRONMENT = $venv
+        & $uv.Source sync --project $InstallDir --locked --no-editable --inexact --reinstall-package sonicfx-ultimate
+        if ($LASTEXITCODE -ne 0) {
+            throw "uv sync failed (exit $LASTEXITCODE)."
+        }
+    } finally {
+        $env:UV_PROJECT_ENVIRONMENT = $previousEnv
+    }
+} else {
+    $python = Find-Python
+    if (-not $python) {
+        $python = Install-Python
+    }
+    & $python -m venv $venv
+    if ($LASTEXITCODE -ne 0) { throw 'Could not create the SonicFX environment.' }
+    $venvPython = Join-Path $venv 'Scripts\python.exe'
+    & $venvPython -m pip install --no-cache-dir $InstallDir
+    if ($LASTEXITCODE -ne 0) { throw 'Could not install SonicFX.' }
 }
-& $python -m venv $venv
-$venvPython = Join-Path $venv 'Scripts\python.exe'
-& $venvPython -m pip install --no-cache-dir --upgrade pip
-& $venvPython -m pip install --no-cache-dir $InstallDir
 Write-Ok 'SonicFX installed in its own venv (no global Python packages changed)'
 
 if (-not $SkipEqualizerApo) {

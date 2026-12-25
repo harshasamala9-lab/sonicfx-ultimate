@@ -52,11 +52,16 @@ class FakeDaemon:
 def wired(monkeypatch):
     calls: list[tuple[str, str | int]] = []
 
-    def fake_link(playback_name: str, target: str | int):
+    def fake_link(
+        playback_name: str,
+        target: str | int,
+        *,
+        positions: tuple[str, ...] = ("FL", "FR"),
+    ):
         calls.append((playback_name, target))
-        return (
-            LinkPair(f"{playback_name}:output_FL", "out:playback_FL"),
-            LinkPair(f"{playback_name}:output_FR", "out:playback_FR"),
+        return tuple(
+            LinkPair(f"{playback_name}:output_{position}", f"out:playback_{position}")
+            for position in positions
         )
 
     monkeypatch.setattr("sonicfx.audio.engine.wiring.link_playback", fake_link)
@@ -91,7 +96,7 @@ def test_start_without_output_keeps_autoconnect(wired) -> None:
 def test_wiring_failure_stops_the_chain(wired, monkeypatch) -> None:
     daemon = FakeDaemon()
 
-    def fail(*_args):
+    def fail(*_args, **_kwargs):
         raise WiringError("output gone")
 
     monkeypatch.setattr("sonicfx.audio.engine.wiring.link_playback", fail)
@@ -110,6 +115,7 @@ def test_apply_unchanged_graph_does_not_restart(wired) -> None:
     status = engine.apply(_spec(), output="alsa_output.jbl")
 
     assert daemon.restarts == 0
+    assert len(wired) == 2  # recheck links on a same-name hardware reconnect
     assert status.running is True
 
 

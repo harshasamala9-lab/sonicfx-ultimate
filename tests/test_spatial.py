@@ -1,6 +1,7 @@
 """Cinema Spatial design, rendering and daemon-preparation tests (no audio)."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -41,15 +42,27 @@ def _spec(
     room_ir: str | None = None,
     limiter: bool = True,
     layout: SpatialLayout = SpatialLayout.HEIGHT_714,
+    output_channels: int = 2,
+    width: float = 0.65,
+    bass_boost: float = 0.35,
+    crossover_hz: float = 80.0,
+    gain_db: float = 0.0,
+    phase_deg: float = 0.0,
 ) -> SpatialSpec:
     return SpatialSpec(
         mode=mode,
         room=room,
         amount=amount,
+        width=width,
+        bass_boost=bass_boost,
         sofa_path=str(sofa) if sofa is not None else None,
         room_ir=room_ir,
         limiter=limiter,
         layout=layout,
+        output_channels=output_channels,
+        crossover_hz=crossover_hz,
+        gain_db=gain_db,
+        phase_deg=phase_deg,
     )
 
 
@@ -62,7 +75,8 @@ class TestAutoMode:
             ({"node_name": "bluez_output.AC_12"}, SpatialMode.BINAURAL),
             ({"icon_name": "audio-speakers"}, SpatialMode.SPEAKER),
             ({"node_name": "alsa_output.hdmi-stereo"}, SpatialMode.SPEAKER),
-            ({"channels": 6}, SpatialMode.SPEAKER),
+            ({"channels": 6}, SpatialMode.DISCRETE),
+            ({"channels": 8}, SpatialMode.DISCRETE),
             ({"node_name": "alsa_output.pci-0000"}, SpatialMode.BINAURAL),
         ],
     )
@@ -142,12 +156,96 @@ class TestSpatialSpec:
         assert isinstance(spec.sofa_path, str)
         assert spec.resolved_sofa() == str(sofa)
 
+    def test_theatre_room_is_a_larger_hall_than_large_cinema(
+        self, tmp_path: Path
+    ) -> None:
+        theatre = _spec(room=RoomSize.THEATRE)
+        large = _spec(room=RoomSize.LARGE)
+        assert theatre.theatre is True
+        assert large.theatre is False
+        assert "theatre" in theatre.room.label.lower()
+        params, large_params = theatre.room_params(), large.room_params()
+        assert params["rt60_s"] > large_params["rt60_s"]
+        assert params["predelay_ms"] > large_params["predelay_ms"]
+        assert params["wet_gain"] > large_params["wet_gain"]
+        assert params["size_norm"] == 1.0
+        path = room_ir_path(tmp_path, theatre, 48_000)
+        assert "theatre" in path.name
+
     def test_speaker_room_is_drier_than_binaural(self) -> None:
         binaural = _spec(mode=SpatialMode.BINAURAL).room_params()
         speaker = _spec(mode=SpatialMode.SPEAKER).room_params()
         assert speaker["wet_gain"] < binaural["wet_gain"]
         assert speaker["spread_norm"] < binaural["spread_norm"]
         assert binaural["spread_norm"] <= 1.0
+
+    @pytest.mark.parametrize(
+        ("channels", "positions"),
+        [
+            (8, ("FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR")),
+            (6, ("FL", "FR", "FC", "LFE", "RL", "RR")),
+        ],
+    )
+    def test_discrete_output_order(self, channels, positions) -> None:
+        spec = _spec(mode=SpatialMode.DISCRETE, output_channels=channels)
+        assert spec.output_channels == channels
+        assert spec.output_positions == positions
+        assert spec.virtual_channels == 8
+        assert spec.sofa_path is None
+        assert spec.discrete is True
+
+    @pytest.mark.parametrize("channels", [2, 4, 5, 7, 9])
+    def test_discrete_rejects_non_5_1_7_1_counts(self, channels) -> None:
+        with pytest.raises(ValueError, match="6 .*8"):
+            _spec(mode=SpatialMode.DISCRETE, output_channels=channels)
+
+    def test_binaural_rejects_multichannel_output(self, sofa) -> None:
+        with pytest.raises(ValueError, match="exactly 2"):
+            _spec(sofa, output_channels=8)
+
+    @pytest.mark.parametrize(
+        ("channels", "positions"),
+        [
+            (2, ("FL", "FR")),
+            (6, ("FL", "FR", "FC", "LFE", "RL", "RR")),
+            (8, ("FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR")),
+        ],
+    )
+    def test_bass_only_output_geometry(self, channels, positions) -> None:
+        spec = _spec(mode=SpatialMode.BASS_ONLY, output_channels=channels)
+        assert spec.bass_only is True
+        assert spec.discrete is False
+        assert spec.output_channels == channels
+        assert spec.output_positions == positions
+        assert spec.virtual_channels == 1
+        assert "Bass only" in spec.mode.label
+
+    @pytest.mark.parametrize("channels", [1, 3, 4, 5, 7, 9])
+    def test_bass_only_rejects_unsupported_channel_counts(self, channels) -> None:
+        with pytest.raises(ValueError, match="2 .*6.*8"):
+            _spec(mode=SpatialMode.BASS_ONLY, output_channels=channels)
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("crossover_hz", 39.0),
+            ("crossover_hz", 161.0),
+            ("crossover_hz", float("nan")),
+            ("gain_db", -25.0),
+            ("gain_db", 13.0),
+            ("phase_deg", -1.0),
+            ("phase_deg", 181.0),
+        ],
+    )
+    def test_bass_only_controls_are_bounded(self, field, value) -> None:
+        with pytest.raises(ValueError, match=field):
+            _spec(mode=SpatialMode.BASS_ONLY, **{field: value})
+
+    def test_bass_only_does_not_need_an_hrtf(self) -> None:
+        spec = _spec(mode=SpatialMode.BASS_ONLY)
+        assert spec.sofa_path is None
+        conf = render_chain_conf(ChainSpec(spatial=spec))
+        assert "type = sofa" not in conf
 
 
 class TestChainValidation:
@@ -166,6 +264,18 @@ class TestChainValidation:
     def test_spatial_requires_stereo(self, sofa) -> None:
         with pytest.raises(ChainSpecError, match="stereo"):
             ChainSpec(channels=1, spatial=_spec(sofa))
+
+    def test_discrete_needs_no_hrtf(self) -> None:
+        spec = ChainSpec(
+            spatial=_spec(mode=SpatialMode.DISCRETE, output_channels=8)
+        )
+        assert spec.spatial is not None
+        assert spec.spatial.mode is SpatialMode.DISCRETE
+        assert spec.spatial.sofa_path is None
+        assert "type = sofa" not in render_chain_conf(spec)
+        assert spec.playback_channels == 8
+        assert spec.playback_positions[0] == "FL"
+        assert spec.playback_positions[-1] == "SR"
 
     def test_fingerprint_is_stable_and_sensitive(self, sofa) -> None:
         base = ChainSpec(spatial=_spec(sofa))
@@ -192,6 +302,33 @@ class TestChainValidation:
         second = ChainSpec(spatial=_spec(sofa, room_ir="/tmp/b.wav"))
         assert first.fingerprint() == second.fingerprint()
 
+    def test_bass_only_controls_are_in_the_fingerprint(self) -> None:
+        base = ChainSpec(spatial=_spec(mode=SpatialMode.BASS_ONLY))
+        same = ChainSpec(spatial=_spec(mode=SpatialMode.BASS_ONLY))
+        changed = [
+            ChainSpec(
+                spatial=_spec(mode=SpatialMode.BASS_ONLY, **{field: value})
+            )
+            for field, value in (
+                ("crossover_hz", 100.0),
+                ("gain_db", 3.0),
+                ("phase_deg", 45.0),
+            )
+        ]
+        assert base.fingerprint() == same.fingerprint()
+        assert len({base.fingerprint(), *(item.fingerprint() for item in changed)}) == 4
+
+    def test_bass_only_controls_do_not_change_other_modes(self, sofa) -> None:
+        # The existing binaural/speaker/discrete graphs must stay byte-for-byte
+        # unaffected by the new bass-only controls.
+        base = _spec(sofa)
+        tuned = _spec(sofa, crossover_hz=140.0, gain_db=9.0, phase_deg=170.0)
+        assert base.fingerprint_payload() == tuned.fingerprint_payload()
+        assert (
+            ChainSpec(spatial=base).fingerprint()
+            == ChainSpec(spatial=tuned).fingerprint()
+        )
+
 
 class TestRender:
     def test_binaural_topology(self, sofa, tmp_path) -> None:
@@ -208,13 +345,34 @@ class TestRender:
         assert 'input = "lim:Input 1"' in conf
         assert 'input = "lim:Input 2"' in conf
         assert 'outputs = [ "lim:Output 1" "lim:Output 2" ]' in conf
-        assert 'inputs = [ "eqL0:In" "eqR0:In" ]' in conf
+        assert 'inputs = [ "tone:In 1" "tone:In 2" ]' in conf
         assert "name = centreBandHp" in conf
         assert "name = frontLhp" in conf
+        assert "name = frontLhp2Hp" in conf
         assert "name = lfe2Lp" in conf
+        # Binaural bass is one mono bus with the punch boost; the HRTF front
+        # feeds are high-passed at the same 120 Hz, so the two never overlap.
+        assert "name = lfePunch" in conf
+        assert "name = frontLPunch" not in conf
+        assert "name = frontLmix" not in conf
         assert "safetyL" not in conf
         assert 'node.name        = "sonicfx_sink"' in conf
         assert 'sonicfx.generation = "4"' in conf
+
+    def test_theatre_keeps_the_full_curve_in_one_native_eq(self, sofa) -> None:
+        bands = get_preset("cinema_theatre").bands
+        graph = render_chain_conf(ChainSpec(
+            spatial=_spec(sofa, room=RoomSize.THEATRE),
+            bands=(*bands, replace(bands[0], enabled=False)),
+        ))
+        assert graph.count("label = param_eq") == 1
+        assert graph.count("type = bq_") == len(bands) == 8
+        assert graph.index("type = bq_highpass freq = 25") < graph.index(
+            "type = bq_lowshelf freq = 60 q = 0.7 gain = 4.5"
+        ) < graph.index("type = bq_highshelf freq = 12000 q = 0.7 gain = 1.5")
+        for port in (1, 2):
+            assert f'output = "tone:Out {port}" input = "mid:In {port}"' in graph
+        assert graph.count("type = sofa") == 11
 
     def test_cinema_71_topology_has_no_height_feeds(self, sofa, tmp_path) -> None:
         room = tmp_path / "room.wav"
@@ -249,6 +407,287 @@ class TestRender:
         assert "name = leftCtc" in conf
         assert 'outputs = [ "lim:Output 1" "lim:Output 2" ]' in conf
 
+    @pytest.mark.parametrize(
+        "mode,channels",
+        [
+            (SpatialMode.BINAURAL, 2),
+            (SpatialMode.SPEAKER, 2),
+            (SpatialMode.DISCRETE, 8),
+        ],
+    )
+    def test_theatre_hall_tuning_changes_surround_delays(
+        self, sofa, tmp_path, mode, channels
+    ) -> None:
+        kwargs = {"mode": mode, "room": RoomSize.THEATRE, "output_channels": channels}
+        if mode is SpatialMode.BINAURAL:
+            spec = ChainSpec(
+                spatial=_spec(sofa, room_ir=str(tmp_path / "room.wav"), **kwargs)
+            )
+        elif mode is SpatialMode.SPEAKER:
+            spec = ChainSpec(
+                spatial=_spec(room_ir=str(tmp_path / "room.wav"), **kwargs)
+            )
+        else:
+            spec = ChainSpec(spatial=_spec(**kwargs))
+        assert spec.spatial is not None and spec.spatial.theatre is True
+        conf = render_chain_conf(spec)
+        assert "theatre room" in conf
+        # Hall depth stretches the surround decorrelation delays; the
+        # centre path is untouched, so no new centre delay appears.
+        if mode is SpatialMode.SPEAKER:
+            assert '"Delay (s)" = 0.038' in conf  # amb2 hall tap
+        else:
+            assert '"Delay (s)" = 0.04' in conf  # rear-left hall tap
+            assert '"Delay (s)" = 0.048' in conf  # rear-right hall tap
+        if mode is SpatialMode.BINAURAL:
+            assert '"Radius" = 2.1' in conf  # surrounds sit further back
+            assert '"Radius" = 1.15' in conf  # screen stays close
+        plain = render_chain_conf(
+            ChainSpec(
+                spatial=_spec(
+                    sofa if mode is SpatialMode.BINAURAL else None,
+                    mode=mode,
+                    room=RoomSize.LARGE,
+                    room_ir=str(tmp_path / "room.wav")
+                    if mode is not SpatialMode.DISCRETE
+                    else None,
+                    output_channels=channels,
+                )
+            )
+        )
+        assert conf != plain
+
+    def test_discrete_71_topology_uses_independent_channel_limiters(self) -> None:
+        spec = ChainSpec(
+            spatial=_spec(mode=SpatialMode.DISCRETE, output_channels=8)
+        )
+        conf = render_chain_conf(spec)
+        assert "type = sofa" not in conf
+        assert "label = convolver" not in conf
+        assert conf.count("label = fastLookaheadLimiter") == 8
+        assert (
+            'outputs = [ "lim0:Output 1" "lim1:Output 1" "lim2:Output 1" '
+            '"lim3:Output 1" "lim4:Output 1" "lim5:Output 1" '
+            '"lim6:Output 1" "lim7:Output 1" ]'
+        ) in conf
+        # Centre and LFE each get their own instance; no channel is paired
+        # with an unrelated channel through a shared gain envelope.
+        sources = (
+            "frontLPunch",
+            "frontRPunch",
+            "centreGain",
+            "lfe2Gain",
+            "rlGain",
+            "rrGain",
+            "slGain",
+            "srGain",
+        )
+        for index, source in enumerate(sources):
+            assert f'output = "{source}:Out" input = "lim{index}:Input 1"' in conf
+            assert f'output = "{source}:Out" input = "lim{index}:Input 2"' in conf
+        assert conf.count('input = "lim2:Input 1"') == 1
+        assert conf.count('input = "lim3:Input 1"') == 1
+        assert conf.count('input = "lim2:Input 2"') == 1
+        assert conf.count('input = "lim3:Input 2"') == 1
+        assert "audio.position   = [ FL FR FC LFE RL RR SL SR ]" in conf
+        assert "name = surL" not in conf
+
+    def test_discrete_51_folds_side_into_rear(self) -> None:
+        spec = ChainSpec(
+            spatial=_spec(mode=SpatialMode.DISCRETE, output_channels=6)
+        )
+        conf = render_chain_conf(spec)
+        assert conf.count("label = fastLookaheadLimiter") == 6
+        assert "name = surL" in conf
+        assert "name = surR" in conf
+        assert "name = surLTrim" in conf
+        assert (
+            'outputs = [ "lim0:Output 1" "lim1:Output 1" "lim2:Output 1" '
+            '"lim3:Output 1" "lim4:Output 1" "lim5:Output 1" ]'
+        ) in conf
+        assert "audio.position   = [ FL FR FC LFE RL RR ]" in conf
+
+    @pytest.mark.parametrize(
+        ("bass", "punch_db", "deep_db", "lfe_gain"),
+        [(0.0, 0.0, 0.0, 0.9), (0.35, 3.15, 2.8, 1.0575), (1.0, 9.0, 8.0, 1.35)],
+    )
+    def test_bass_control_drives_punch_deep_shelf_and_lfe_gain(
+        self, bass, punch_db, deep_db, lfe_gain
+    ) -> None:
+        spec = ChainSpec(
+            spatial=_spec(
+                mode=SpatialMode.DISCRETE,
+                output_channels=8,
+                bass_boost=bass,
+            )
+        )
+        conf = render_chain_conf(spec)
+        # A broad 100 Hz punch band is audible on laptop speakers and TWS;
+        # the 40 Hz shelf is the deep cinema rumble.
+        assert (
+            f'control = {{ "Freq" = 100 "Q" = 0.75 "Gain" = {punch_db:g} }}'
+            in conf
+        )
+        assert (
+            f'control = {{ "Mult" = {lfe_gain:g} "Add" = 0 }}' in conf
+        )
+        if bass > 0:
+            assert (
+                f'control = {{ "Freq" = 40 "Gain" = {deep_db:g} "Q" = 0.707 }}'
+                in conf
+            )
+        else:
+            assert "name = lfe2Shelf" not in conf
+
+        # The main/sub split is two cascaded 2nd-order filters per side: an
+        # LR4 crossover sums flat instead of notching at the crossover.
+        assert "name = frontLhpHp" in conf
+        assert "name = frontLhp2Hp" in conf
+        assert "name = lfe1Lp" in conf
+        assert "name = lfe2Lp" in conf
+        assert "highpass = 55" not in conf
+        assert "lowpass = 90" not in conf
+
+    def test_bass_only_stereo_topology_sums_to_dual_mono(self) -> None:
+        spec = ChainSpec(spatial=_spec(mode=SpatialMode.BASS_ONLY, output_channels=2))
+        conf = render_chain_conf(spec)
+        # One mono bus with a 0.5/0.5 sum, not two independently filtered
+        # channels: the bass-only image must be identical in both ears.
+        assert 'name = bassMono label = mixer' in conf
+        assert 'control = { "Gain 1" = 0.5 "Gain 2" = 0.5 }' in conf
+        assert 'name = bassRumbleHp label = bq_highpass' in conf
+        assert 'control = { "Freq" = 20 "Q" = 0.707 }' in conf
+        # Two cascaded 2nd-order low-passes = 4th-order LR4 at 80 Hz.
+        assert 'name = bassLp1Lp label = bq_lowpass' in conf
+        assert 'name = bassLp2Lp label = bq_lowpass' in conf
+        assert conf.count('"Freq" = 80 "Q" = 0.707') == 2
+        assert 'name = bassBoostShelf label = bq_lowshelf' in conf
+        assert 'name = bassGain label = linear' in conf
+        assert 'name = bassPhaseDelay label = delay' in conf
+        # Both limiter inputs come from the same mono bass bus; the stereo
+        # output is dual mono, never an invented LFE channel.
+        assert conf.count('output = "bassPhaseDelay:Out" input = "lim:Input ') == 2
+        assert 'outputs = [ "lim:Output 1" "lim:Output 2" ]' in conf
+        assert "type = sofa" not in conf
+        assert "label = convolver" not in conf
+        assert "audio.channels   = 2" in conf
+        assert "audio.position   = [ FL FR ]" in conf
+        assert "LFE" not in conf
+
+    def test_bass_only_71_routes_signal_only_to_the_real_lfe(self) -> None:
+        spec = ChainSpec(
+            spatial=_spec(mode=SpatialMode.BASS_ONLY, output_channels=8)
+        )
+        conf = render_chain_conf(spec)
+        assert (
+            'name = bassLim plugin = fast_lookahead_limiter_1913 '
+            'label = fastLookaheadLimiter'
+        ) in conf
+        assert conf.count('output = "bassPhaseDelay:Out" input = "bassLim:Input') == 2
+        # FL FR FC LFE RL RR SL SR: only index 3 (LFE) carries the bass.
+        assert (
+            'outputs = [ "bassMute0:Out" "bassMute1:Out" "bassMute2:Out" '
+            '"bassLim:Output 1" "bassMute4:Out" "bassMute5:Out" '
+            '"bassMute6:Out" "bassMute7:Out" ]'
+        ) in conf
+        for index in (0, 1, 2, 4, 5, 6, 7):
+            assert f'name = bassMute{index} label = linear' in conf
+            # Each mute is fed the bass bus; an unlinked node would be dropped
+            # by PipeWire and the 8-channel playback node would lose ports.
+            assert (
+                f'output = "bassPhaseDelay:Out" input = "bassMute{index}:In"'
+                in conf
+            )
+        # The mute law is exactly zero, not a low gain that would leak.
+        assert conf.count('control = { "Mult" = 0 "Add" = 0 }') == 7
+        assert "name = bassMute3" not in conf
+        assert "audio.position   = [ FL FR FC LFE RL RR SL SR ]" in conf
+
+    def test_bass_only_51_routes_signal_only_to_the_real_lfe(self) -> None:
+        spec = ChainSpec(
+            spatial=_spec(mode=SpatialMode.BASS_ONLY, output_channels=6)
+        )
+        conf = render_chain_conf(spec)
+        assert (
+            'outputs = [ "bassMute0:Out" "bassMute1:Out" "bassMute2:Out" '
+            '"bassLim:Output 1" "bassMute4:Out" "bassMute5:Out" ]'
+        ) in conf
+        assert "audio.position   = [ FL FR FC LFE RL RR ]" in conf
+        assert "name = bassMute3" not in conf
+
+    def test_bass_only_controls_drive_the_rendered_graph(self) -> None:
+        spec = ChainSpec(
+            spatial=_spec(
+                mode=SpatialMode.BASS_ONLY,
+                output_channels=2,
+                crossover_hz=120.0,
+                gain_db=-6.0,
+                phase_deg=90.0,
+                bass_boost=0.0,
+            )
+        )
+        conf = render_chain_conf(spec)
+        assert conf.count('"Freq" = 120 "Q" = 0.707') == 2
+        # 0 dB boost must not leave a shelf node behind; the 100 Hz punch
+        # belongs to the shared bass management, not to bass-only.
+        assert "name = bassBoostShelf" not in conf
+        assert "name = bassBoostPunch" not in conf
+        assert 'name = bassGain label = linear' in conf
+        assert 'control = { "Mult" = 0.501187 "Add" = 0 }' in conf
+        # 90° at 120 Hz is a quarter of a 120 Hz period.
+        assert 'control = { "Delay (s)" = 0.002083 "Feedback" = 0 "Feedforward" = 0 }' in conf
+
+    def test_bass_only_boost_is_a_deep_shelf_not_a_punch_band(self) -> None:
+        spec = ChainSpec(
+            spatial=_spec(
+                mode=SpatialMode.BASS_ONLY,
+                output_channels=2,
+                bass_boost=0.5,
+                crossover_hz=80.0,
+            )
+        )
+        conf = render_chain_conf(spec)
+        assert 'control = { "Freq" = 40 "Gain" = 6 "Q" = 0.707 }' in conf
+        assert "name = bassBoostPunch" not in conf
+
+    def test_bass_only_limiter_fallback_keeps_lfe_safe(self) -> None:
+        spec = ChainSpec(
+            spatial=_spec(
+                mode=SpatialMode.BASS_ONLY,
+                output_channels=8,
+                limiter=False,
+            )
+        )
+        conf = render_chain_conf(spec)
+        assert "fastLookaheadLimiter" not in conf
+        assert 'name = bassSafety label = linear' in conf
+        assert 'control = { "Mult" = 0.55 "Add" = 0 }' in conf
+        assert (
+            'outputs = [ "bassMute0:Out" "bassMute1:Out" "bassMute2:Out" '
+            '"bassSafety:Out" "bassMute4:Out" "bassMute5:Out" '
+            '"bassMute6:Out" "bassMute7:Out" ]'
+        ) in conf
+        assert "name = safetyL" not in conf
+        assert "name = safetyR" not in conf
+
+    def test_discrete_limiter_fallback_is_per_channel(self) -> None:
+        spec = ChainSpec(
+            spatial=_spec(
+                mode=SpatialMode.DISCRETE,
+                output_channels=8,
+                limiter=False,
+            )
+        )
+        conf = render_chain_conf(spec)
+        assert "fastLookaheadLimiter" not in conf
+        for index in range(8):
+            assert f"name = safety{index}" in conf
+        assert (
+            'outputs = [ "safety0:Out" "safety1:Out" "safety2:Out" '
+            '"safety3:Out" "safety4:Out" "safety5:Out" "safety6:Out" '
+            '"safety7:Out" ]'
+        ) in conf
+
     def test_limiter_fallback_uses_fixed_headroom(self, sofa, tmp_path) -> None:
         spec = ChainSpec(
             spatial=_spec(sofa, room_ir=str(tmp_path / "room.wav"), limiter=False)
@@ -279,6 +718,26 @@ class TestRender:
 
 
 class TestRoomResponse:
+    @pytest.mark.parametrize("rate", [44_100, 48_000, 96_000])
+    def test_theatre_reflections_leave_headroom_across_sample_rates(self, tmp_path, rate) -> None:
+        spec = _spec(room=RoomSize.THEATRE)
+        _, pcm = wavfile.read(ensure_room_ir(tmp_path, spec, rate))
+        response = pcm.astype(np.float64) / 32767
+        assert np.allclose(response[0], 1.0)
+        # Check the actual convolver asset, including early reflections and PCM
+        # quantisation. A long, peak-normalised noise tail used to dominate it.
+        tail_power = np.sum(response[1:] ** 2, axis=0)
+        assert np.all((tail_power > 0.03) & (tail_power < 0.1))
+        assert np.any(response[rate // 2 :])
+        gain = np.abs(np.fft.rfft(response, axis=0))
+        assert np.percentile(gain, 95) < 10 ** (3 / 20)
+        assert gain.max() < 10 ** (6 / 20)
+
+    def test_zero_room_mix_is_a_direct_impulse(self) -> None:
+        ir = irs.stereo_room_ir(48_000, rt60_s=0.85, wet_gain=0)
+        assert np.all(ir[0] == 1)
+        assert not np.any(ir[1:])
+
     def test_room_path_is_stable_and_mode_sensitive(self, tmp_path) -> None:
         binaural = _spec(mode=SpatialMode.BINAURAL)
         speaker = _spec(mode=SpatialMode.SPEAKER)
@@ -376,6 +835,22 @@ class TestDaemonPreparation:
         daemon = ChainDaemon(tmp_path)
         spec = ChainSpec()
         assert daemon._prepare_spec(spec) is spec
+
+    def test_prepare_spec_skips_room_ir_for_discrete(self, tmp_path) -> None:
+        daemon = ChainDaemon(tmp_path)
+        spec = ChainSpec(
+            spatial=_spec(mode=SpatialMode.DISCRETE, output_channels=8)
+        )
+        prepared = daemon._prepare_spec(spec)
+        assert prepared is spec
+        assert not (tmp_path / "irs").exists()
+
+    def test_prepare_spec_skips_room_ir_for_bass_only(self, tmp_path) -> None:
+        daemon = ChainDaemon(tmp_path)
+        spec = ChainSpec(spatial=_spec(mode=SpatialMode.BASS_ONLY))
+        prepared = daemon._prepare_spec(spec)
+        assert prepared is spec
+        assert not (tmp_path / "irs").exists()
 
 
 class TestPreset:

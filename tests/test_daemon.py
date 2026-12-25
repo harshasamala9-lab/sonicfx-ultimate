@@ -18,6 +18,21 @@ def test_status_without_state(tmp_path) -> None:
     assert status.generation == 0
 
 
+def test_startup_waits_for_a_usable_capture_node(tmp_path, monkeypatch) -> None:
+    daemon = ChainDaemon(tmp_path, poll_interval=0)
+    props = {"node.name": "sonicfx_sink", "media.class": "Audio/Sink", "sonicfx.generation": 1}
+    ready = {"props": props, "params": {"EnumFormat": [{"mediaType": "audio"}]}}
+    registry = iter([
+        [{**ready, "props": {**props, "sonicfx.generation": "0"}}],
+        [{"props": props}],
+        [{**ready, "state": "error"}],
+        [ready],
+    ])
+    monkeypatch.setattr(daemon, "_nodes", lambda: next(registry))
+    daemon._wait_ready("sonicfx_sink", 1)
+    assert next(registry, None) is None
+
+
 def test_write_conf_is_atomic_and_private(tmp_path) -> None:
     daemon = ChainDaemon(tmp_path)
     conf = daemon._write_conf(ChainSpec(), generation=3)

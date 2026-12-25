@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
-# SonicFX Ultimate — venv bootstrap (no sudo required, disable safe defaults).
+# SonicFX Ultimate — locked developer environment (no sudo required).
 set -euo pipefail
-VENV_DIR="${SONICFX_VENV:-$PWD/.venv}"
 
-if [ ! -x "$VENV_DIR/bin/python" ]; then
-    python3 -m venv "$VENV_DIR"
-    "$VENV_DIR/bin/pip" check >/dev/null 2>&1 || true
+if ! command -v uv >/dev/null 2>&1; then
+    echo "Install uv first: https://docs.astral.sh/uv/getting-started/installation/" >&2
+    exit 1
 fi
-"$VENV_DIR/bin/python" -m pip install --quiet --upgrade pip
-# Runtime deps; dev tools (incl. pytest) come from .[dev]
-"$VENV_DIR/bin/python" -m pip install -e ".[dev]"
-"$VENV_DIR/bin/python" -m sonicfx.diagnostics.environment --json /tmp/opencode/sonicfx-audit.json
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+export UV_PROJECT_ENVIRONMENT="${SONICFX_VENV:-${UV_PROJECT_ENVIRONMENT:-.venv}}"
+uv sync --locked --extra dev --inexact
+audit_dir="${XDG_STATE_HOME:-$HOME/.local/state}/sonicfx"
+mkdir -p "$audit_dir"
+uv run --no-sync sonicfx-check --json "$audit_dir/environment.json"

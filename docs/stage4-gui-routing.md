@@ -21,7 +21,7 @@ window uses the same layout and values.*
 | Output device | Real sink picker (`pw-dump`) + refresh; explicit `pw-link` to the chosen device |
 | Peak meter | Live L/R peak bars + "Peak" readout; passive `*.monitor` capture (`parec`) of the *active output device*, driven by a dedicated worker QThread; works for Bluetooth and wired devices alike |
 | System routing | "Use SonicFX for all system audio" toggle; ON by default for this profile |
-| Login | XDG autostart desktop entry, created on first run, toggleable in-app |
+| Login | XDG autostart desktop entry, created on first run, toggleable in-app; automatic launches are single-instance and never suppressed for the rest of a day after logout/crash |
 | Persistence | QSettings: preset, band gains, output device, routing and autostart preferences |
 | Threading | All engine calls on a worker `QThread`; UI never blocks on PipeWire |
 | Debounce | Band/preset edits are collected for 300 ms, then one supervised restart |
@@ -98,7 +98,12 @@ post-apply links were identical, the measured restart including re-wiring was
    starts again.
 5. Only node names starting with `sonicfx` are accepted as the new default, and
    `pw-link` refuses SonicFX as its own playback target.
-6. Audio is never sent to speakers by the automated tests: they use a private
+6. The output picker remembers the last chosen device. A Bluetooth sink can
+   register a few seconds after the window opens; if the first scan only sees
+   the laptop, the app keeps the saved choice and automatically rewires to the
+   earbuds/headset when PipeWire publishes it, instead of staying on the
+   fallback device.
+7. Audio is never sent to speakers by the automated tests: they use a private
    null sink and the preview uses a fake controller.
 
 ## Tests
@@ -128,13 +133,19 @@ New suites:
   be heard while fine-tuning. This is a PipeWire filter-chain limitation, not a
   simulated control.
 * Only equalisation bands exposed by the chosen preset are editable; adding
-  arbitrary bands and the dynamics blocks are later stages. The Linux Cinema
-  Spatial virtualiser is now available as a preset-level stage with mode/room/
-  immersion controls (see [`cinema-spatial.md`](cinema-spatial.md)).
+  arbitrary bands and the dynamics blocks are later stages. The Linux Virtual
+  Cinema 7.1 stage is always available with enable, intensity, bass, width,
+  mode, room and bed controls, including discrete 5.1/7.1 output on devices
+  that really expose 6 or 8 channels (see
+  [`cinema-spatial.md`](cinema-spatial.md)).
 * There is still no LUFS/true-peak loudness meter or reconciliation loop yet;
   the Live Peak meter shows sample peaks of the output-device monitor only.
 * If the GUI is force-killed, the chain keeps running (by design) and the
   default stays on SonicFX until the next launch's stale-state recovery or the
   user changes it manually.
+* On Wayland sessions the app now defaults to the XCB/XWayland Qt platform: the
+  native Wayland plugin (PySide6 6.12) crashed with SIGSEGV after a preset
+  change, while the same sequence repeatedly survived on XCB. Exporting
+  `QT_QPA_PLATFORM=wayland` still forces the native plugin.
 * This is SonicFX's own DSP. It is not Dolby, not Dolby Atmos, and does not
   claim compatibility or certification.

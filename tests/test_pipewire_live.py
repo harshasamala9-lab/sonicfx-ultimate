@@ -2,7 +2,7 @@
 
 Run explicitly on a real session::
 
-    SONICFX_LIVE=1 .venv/bin/python -m pytest tests/test_pipewire_live.py -v
+    SONICFX_LIVE=1 uv run --no-sync pytest tests/test_pipewire_live.py -v
 
 Proves the Stage 3 path end-to-end at the session level: node publication into
 the main registry, generation-marked readiness, supervised restart and a clean
@@ -17,6 +17,14 @@ import pytest
 from sonicfx.dsp.filters import BiquadBand, FilterKind
 from sonicfx.pipewire.chain import ChainSpec
 from sonicfx.pipewire.daemon import ChainDaemon
+from sonicfx.pipewire.spatial import (
+    RoomSize,
+    SpatialLayout,
+    SpatialSpec,
+    find_sofa_file,
+    limiter_available,
+)
+from sonicfx.profiles.presets import get_preset
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("SONICFX_LIVE") != "1",
@@ -49,3 +57,27 @@ def test_publish_restart_and_stop(tmp_path) -> None:
     finally:
         daemon.stop()
     assert daemon.status().running is False
+
+
+def test_full_theatre_height_graph_publishes_without_rejected_updates(tmp_path) -> None:
+    if not find_sofa_file() or not limiter_available():
+        pytest.skip("needs the SOFA and SWH plugins for the full theatre graph")
+    daemon = ChainDaemon(tmp_path)
+    spec = ChainSpec(
+        bands=get_preset("cinema_theatre").bands,
+        sink_name="sonicfx_theatre_test",
+        playback_name="sonicfx_theatre_out",
+        autoconnect=False,
+        spatial=SpatialSpec(
+            room=RoomSize.THEATRE, layout=SpatialLayout.HEIGHT_714,
+            amount=0.9, width=0.85, bass_boost=0.7,
+        ),
+    )
+    try:
+        status = daemon.start(spec)
+        assert status.running
+        assert daemon._sink_present(spec.sink_name, status.generation)
+        assert "invalid message" not in daemon.recent_log()
+        assert "Invalid argument" not in daemon.recent_log()
+    finally:
+        daemon.stop()

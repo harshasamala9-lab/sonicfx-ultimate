@@ -149,7 +149,10 @@ class ChainDaemon:
         file is caught earlier by ``ChainSpec`` validation.
         """
         spatial = spec.spatial
-        if spatial is None or spatial.room_ir:
+        if spatial is None or spatial.room_ir or spatial.discrete or spatial.bass_only:
+            # Discrete output has real room acoustics and no binaural room
+            # convolver, so generating an IR would be wasted work.  Bass-only
+            # is a direct mono feed with no room stage at all.
             return spec
         try:
             ir_path = ensure_room_ir(self.state_dir, spatial, spec.sample_rate)
@@ -222,8 +225,13 @@ class ChainDaemon:
         if self._proc.poll() is not None:
             self._pid_path.unlink(missing_ok=True)
             raise DaemonError(
-                "PipeWire child daemon exited immediately:\n" + self.recent_log(2_000)
+                "PipeWire child daemon exited immediately:\n" + self._startup_log()
             )
+
+    def _startup_log(self) -> str:
+        # The file is append-only. A silent crash otherwise gets blamed on
+        # warnings from an earlier, unrelated graph.
+        return self.recent_log(2_000).rsplit("--- SonicFX chain generation ", 1)[-1]
 
     def _wait_ready(self, sink_name: str, generation: int) -> None:
         deadline = time.monotonic() + self.ready_timeout
@@ -231,27 +239,35 @@ class ChainDaemon:
             if self._proc is not None and self._proc.poll() is not None:
                 raise DaemonError(
                     "PipeWire child daemon exited during startup:\n"
-                    + self.recent_log(2_000)
+                    + self._startup_log()
                 )
             if self._sink_present(sink_name, generation):
                 return
             time.sleep(self.poll_interval)
         raise DaemonError(
             f"virtual sink {sink_name!r} (generation {generation}) did not appear "
-            f"within {self.ready_timeout:.1f}s:\n{self.recent_log(2_000)}"
+            f"within {self.ready_timeout:.1f}s:\n{self._startup_log()}"
         )
 
     def _sink_present(self, sink_name: str, generation: int) -> bool:
         wanted_generation = str(generation)
-        for props in self._nodes():
-            if props.get("node.name") != sink_name:
-                continue
-            if props.get("sonicfx.generation") == wanted_generation:
+        for info in self._nodes():
+            props = info.get("props") or {}
+            # A rejected client-node update can leave a named shell in the
+            # registry. Wait for the actual raw format before attempting routing.
+            formats = (info.get("params") or {}).get("EnumFormat") or []
+            if (
+                props.get("node.name") == sink_name
+                and str(props.get("sonicfx.generation")) == wanted_generation
+                and props.get("media.class") == "Audio/Sink"
+                and info.get("state") != "error"
+                and any(fmt.get("mediaType") == "audio" for fmt in formats)
+            ):
                 return True
         return False
 
-    def _nodes(self) -> list[dict[str, str]]:
-        """Return node property dicts from the live session registry."""
+    def _nodes(self) -> list[dict]:
+        """Return node information from the live session registry."""
         try:
             result = subprocess.run(
                 ["pw-dump"],
@@ -268,13 +284,10 @@ class ChainDaemon:
             objects = json.loads(result.stdout)
         except json.JSONDecodeError:
             return []
-        nodes: list[dict[str, str]] = []
-        for obj in objects:
-            if obj.get("type") != "PipeWire:Interface:Node":
-                continue
-            props = (obj.get("info") or {}).get("props") or {}
-            nodes.append({str(k): str(v) for k, v in props.items()})
-        return nodes
+        return [
+            obj.get("info") or {} for obj in objects
+            if obj.get("type") == "PipeWire:Interface:Node"
+        ]
 
     def _read_state(self) -> tuple[int | None, Path | None, str | None, int]:
         try:

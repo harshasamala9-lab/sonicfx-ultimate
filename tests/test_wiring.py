@@ -1,8 +1,11 @@
 """Unit tests for explicit playback → hardware wiring (no live PipeWire)."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from sonicfx.pipewire import wiring
 from sonicfx.pipewire.wiring import (
     WiringError,
     link_playback,
@@ -55,6 +58,66 @@ class TestLinkListParser:
 
 
 class TestSinkDiscovery:
+    def test_verify_actual_pair_and_transport_behind_bluetooth_sink(self) -> None:
+        headset = _node("bluez_output.test", serial=368)
+        headset["info"]["props"].update({"device.id": 42, "audio.channels": 2})
+        ports = [
+            {
+                "type": "PipeWire:Interface:Port",
+                "info": {"props": {"node.id": 10, "port.direction": "in", "audio.channel": ch}},
+            }
+            for ch in ("FL", "FR")
+        ]
+        transport = _node(
+            "bluez_output_internal.test", media_class="Audio/Sink/Internal", node_id=15
+        )
+        transport["info"]["props"].update({
+            "device.id": 42, "api.bluez5.internal": True, "api.bluez5.profile": "a2dp-sink",
+            "api.bluez5.codec": "aac",
+        })
+        transport["info"]["params"] = {"Props": [{"softVolumes": [1.7, 1.4]}]}
+        objects = [headset, transport, *ports]
+        [music] = sink_infos_from_dump(objects)
+        assert music.monitor_ready
+        assert music.output_gain == pytest.approx(1.7)
+        assert not sink_infos_from_dump(objects[:-1])[0].monitor_ready
+        assert not sink_infos_from_dump([*objects, ports[0]])[0].monitor_ready
+
+        transport["info"]["props"].update({
+            "api.bluez5.profile": "headset-head-unit", "api.bluez5.codec": "msbc",
+        })
+        [call] = sink_infos_from_dump(objects)
+        assert call.serial == music.serial and call.channels == 2
+        assert call.bluetooth_call and not call.monitor_ready
+
+    def test_height_playback_requires_actual_matching_input_ports(self) -> None:
+        node = _node("alsa_output.theatre", serial=98)
+        node["info"]["props"]["audio.channels"] = 12
+        channels = "FL FR FC LFE RL RR SL SR TFL TFR TRL TRR".split()
+        ports = [
+            {
+                "type": "PipeWire:Interface:Port",
+                "info": {"props": {"node.id": 10, "port.direction": "in", "audio.channel": ch}},
+            }
+            for ch in channels
+        ]
+        # Software loopbacks can have both a plausible name and all 12 ports.
+        assert not sink_infos_from_dump([node, *ports])[0].discrete_714
+        node["info"]["props"]["factory.name"] = "api.alsa.pcm.sink"
+        assert sink_infos_from_dump([node, *ports])[0].discrete_714
+        extra = {
+            "type": "PipeWire:Interface:Port",
+            "info": {"props": {"node.id": 10, "port.direction": "in"}},
+        }
+        assert not sink_infos_from_dump([node, *ports, extra])[0].discrete_714
+        null = _node("null", serial=10)
+        null["info"]["props"]["factory.name"] = "support.null-audio-sink"
+        assert not sink_infos_from_dump([null, *ports])[0].discrete_714
+        for wrong in ({"audio.channel": "AUX11"}, {"port.direction": "out"}, {"node.id": 11}):
+            props = {**ports[-1]["info"]["props"], **wrong}
+            wrong_port = {**ports[-1], "info": {"props": props}}
+            assert not sink_infos_from_dump([node, *ports[:-1], wrong_port])[0].discrete_714
+
     def test_extracts_sinks_and_excludes_sonicfx(self) -> None:
         objects = [
             _node("alsa_output.usb", "USB Speakers", serial=42, node_id=58),
@@ -76,6 +139,29 @@ class TestSinkDiscovery:
         sinks = sink_infos_from_dump(objects, default_name="alsa_card.z")
         assert [sink.name for sink in sinks] == ["alsa_card.z", "alsa_card.a"]
         assert sinks[0].is_default is True
+
+    def test_scan_uses_effective_default_from_the_same_snapshot(self, monkeypatch) -> None:
+        objects = [
+            _node("speaker", node_id=1),
+            _node("usb", node_id=2),
+            {
+                "type": "PipeWire:Interface:Metadata",
+                "props": {"metadata.name": "default"},
+                "metadata": [
+                    {"key": "default.configured.audio.sink", "value": {"name": "speaker"}},
+                    {"key": "default.audio.sink", "value": {"name": "usb"}},
+                ],
+            },
+        ]
+
+        def run(args):
+            assert args == ["pw-dump"]
+            return json.dumps(objects)
+
+        monkeypatch.setattr(wiring, "_run", run)
+        assert [(s.name, s.is_default) for s in wiring.list_sinks()] == [
+            ("usb", True), ("speaker", False)
+        ]
 
     def test_missing_serial_falls_back_to_node_id(self) -> None:
         node = _node("alsa_output.x", node_id=77)
@@ -114,8 +200,65 @@ class TestPortSelection:
                 {"alsa:playback_FL"},
             )
 
+    def test_selects_all_eight_discrete_channels_in_order(self) -> None:
+        positions = ("FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR")
+        outputs = {f"sonicfx_out:output_{name}" for name in positions}
+        inputs = {
+            f"receiver:playback_{name}"
+            for name in positions
+        } | {f"receiver:monitor_{name}" for name in positions}
+        pairs = select_link_pairs(
+            "sonicfx_out", "receiver", outputs, inputs, positions
+        )
+        assert len(pairs) == 8
+        assert [source for source, _target in pairs] == [
+            f"sonicfx_out:output_{name}" for name in positions
+        ]
+        assert [target for _source, target in pairs] == [
+            f"receiver:playback_{name}" for name in positions
+        ]
+        # The monitor ports are never used for playback wiring.
+        assert all("monitor" not in target for _source, target in pairs)
+
+    def test_discrete_wiring_never_silently_drops_a_channel(self) -> None:
+        positions = ("FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR")
+        outputs = {f"sonicfx_out:output_{name}" for name in positions}
+        inputs = {
+            f"receiver:playback_{name}"
+            for name in ("FL", "FR", "FC", "LFE", "RL", "RR", "SL")
+        }
+        with pytest.raises(WiringError, match="no SR input"):
+            select_link_pairs(
+                "sonicfx_out", "receiver", outputs, inputs, positions
+            )
+
 
 class TestLoopGuard:
+    def test_recover_missing_link_keeps_the_working_channel(self, monkeypatch) -> None:
+        active = {"FL"}
+        calls = []
+
+        def run(args):
+            if args == ["pw-dump"]:
+                return json.dumps([_node("usb", serial=88)])
+            if args == ["pw-link", "-o"]:
+                return "sonicfx_out:output_FL\nsonicfx_out:output_FR"
+            if args == ["pw-link", "-i"]:
+                return "usb:playback_FL\nusb:playback_FR"
+            assert args == ["pw-link", "-l"]
+            return "\n".join(f"sonicfx_out:output_{ch}\n |-> usb:playback_{ch}" for ch in active)
+
+        def connect(args, **kwargs):
+            calls.append(args)
+            active.add("FR")
+            return wiring.subprocess.CompletedProcess(args, 0)
+
+        monkeypatch.setattr(wiring, "_run", run)
+        monkeypatch.setattr(wiring.subprocess, "run", connect)
+        recovered = link_playback("sonicfx_out", "usb")
+        assert link_playback("sonicfx_out", "usb") == recovered
+        assert calls == [["pw-link", "sonicfx_out:output_FR", "usb:playback_FR"]]
+
     def test_refuses_sonicfx_target_by_name(self) -> None:
         with pytest.raises(WiringError, match="itself"):
             link_playback("sonicfx_out", "sonicfx_sink")
@@ -154,3 +297,44 @@ def test_sink_metadata_defaults_are_safe() -> None:
     assert sink.form_factor == ""
     assert sink.api == ""
     assert sink.channels == 2
+
+
+def test_music_switch_targets_the_selected_idle_headset_only(monkeypatch) -> None:
+    node = _node("bluez_output.x", serial=50)
+    node["info"]["props"].update({"device.id": 42, "api.bluez5.profile": "headset-head-unit"})
+    mic = _node("bluez_input.x", media_class="Audio/Source", node_id=12)
+    mic["info"]["props"]["device.id"] = 42
+    device = {
+        "id": 42, "type": "PipeWire:Interface:Device",
+        "info": {
+            "props": {"device.name": "bluez_card.x"},
+            "params": {"EnumProfile": [
+                {"name": "headset-head-unit", "priority": 200},
+                {"name": "a2dp-sink-sbc", "priority": 132},
+                {"name": "a2dp-sink", "priority": 133},
+                {"name": "a2dp-sink-other", "priority": 140, "available": "no"},
+            ]},
+        },
+    }
+    objects = [node, mic, device]
+    [sink] = sink_infos_from_dump(objects)
+    actions = []
+
+    def run(args):
+        if args == ["pw-dump"]:
+            return json.dumps(objects)
+        actions.append(args)
+        return ""
+
+    monkeypatch.setattr(wiring, "_run", run)
+    mic["info"]["state"] = "running"
+    with pytest.raises(WiringError, match="microphone in use"):
+        wiring.switch_to_music_profile(sink)
+    assert not actions
+    mic["info"]["state"] = "suspended"
+    wiring.switch_to_music_profile(sink)
+    assert actions == [["pactl", "set-card-profile", "bluez_card.x", "a2dp-sink"]]
+    node["info"]["props"]["object.serial"] = 51
+    with pytest.raises(WiringError, match="output changed"):
+        wiring.switch_to_music_profile(sink)
+    assert len(actions) == 1

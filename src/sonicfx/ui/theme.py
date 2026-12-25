@@ -120,6 +120,29 @@ QLabel#StatCaption {
     font-size: 10px;
     font-weight: 600;
 }
+QLabel#CinemaTitle {
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.8px;
+    color: #eef2fc;
+}
+QLabel#CinemaStatus {
+    font-size: 11px;
+    font-weight: 600;
+    color: #8b93a7;
+}
+QLabel#CinemaStatus[state="active"] {
+    color: #9db4ff;
+}
+QLabel#CinemaStatus[state="discrete"] {
+    color: #64e2a8;
+}
+QLabel#CinemaStatus[state="bass"] {
+    color: #b296ff;
+}
+QLabel#CinemaStatus[state="off"] {
+    color: #8b93a7;
+}
 QLabel#ErrorBanner {
     background-color: rgba(255, 123, 138, 0.10);
     border: 1px solid rgba(255, 123, 138, 0.35);

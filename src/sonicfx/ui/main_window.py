@@ -16,7 +16,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QSlider,
     QVBoxLayout,
     QWidget,
 )
@@ -25,6 +24,7 @@ from sonicfx.dsp.filters import BiquadBand
 from sonicfx.logging_setup import get_logger
 from sonicfx.pipewire.tap import monitor_target
 from sonicfx.profiles.presets import PRESETS, get_preset
+from sonicfx.ui.cinema import CinemaCard, CinemaTap, CinemaWorker
 from sonicfx.ui.theme import repolish
 from sonicfx.ui.wave import WaveCard, WaveWorker
 from sonicfx.ui.widgets import (
@@ -50,6 +50,7 @@ class MainWindow(QMainWindow):
         self._c = controller
         self._settings = QSettings("SonicFX", "SonicFX Ultimate")
         self._updating = False
+        self._shutdown = False
         self._running = bool(getattr(controller, "running", False))
         self._busy = bool(getattr(controller, "busy", False))
         self._route_active = False
@@ -62,6 +63,9 @@ class MainWindow(QMainWindow):
         self._error_text = ""
         self._status = None
         self._sink_desc: dict[str, str] = {}
+        self._sinks = []
+        self._cinema_key = None
+        self._soundtrack_playing = False
         self._band_rows: list[BandRow] = []
         self._preset_cards: dict[str, PresetCard] = {}
 
@@ -98,6 +102,11 @@ class MainWindow(QMainWindow):
 
         self._wave_worker = WaveWorker(self._wave_target)
         self._wave_card.bind_worker(self._wave_worker)
+        self._cinema_worker = None
+        if self._cinema_card is not None:
+            self._cinema_worker = CinemaWorker(self._cinema_target)
+            self._cinema_card.bind_worker(self._cinema_worker)
+            self._cinema_worker.start()
 
         footer = QHBoxLayout()
         footer.setSpacing(12)
@@ -147,8 +156,8 @@ class MainWindow(QMainWindow):
                 getattr(
                     self._c,
                     "subtitle",
-                    "Cinema-style clarity for everything you play — free, local, "
-                    "real-time.",
+                    "Virtual 7.1 cinema for everything you play — HRTF, "
+                    "discrete multichannel, free and local.",
                 )
             )
         )
@@ -245,6 +254,30 @@ class MainWindow(QMainWindow):
         self._route_hint.setWordWrap(True)
         routing.addWidget(self._route_hint)
 
+        self._bridge_toggle = QCheckBox("Chain EasyEffects after SonicFX")
+        self._bridge_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._bridge_toggle.setAccessibleName("Chain EasyEffects after SonicFX")
+        self._bridge_toggle.setChecked(
+            bool(getattr(self._c, "easyeffects_bridge", False))
+        )
+        self._bridge_toggle.setVisible(self._supports_routing)
+        self._bridge_toggle.setToolTip(
+            "Requires EasyEffects to be running (easyeffects_sink)."
+        )
+        routing.addWidget(self._bridge_toggle)
+
+        self._bridge_hint = QLabel(
+            "Apps → SonicFX → EasyEffects → your device. Bass Enhancer + "
+            "Bass Loudness run after SonicFX; in bass-only mode SonicFX bass is "
+            "halved with −3 dB headroom. EasyEffects is pinned to the selected "
+            "physical device and cannot loop back into SonicFX. A real 5.1/7.1 "
+            "bass-only LFE path bypasses EasyEffects' stereo sink."
+        )
+        self._bridge_hint.setObjectName("Muted")
+        self._bridge_hint.setWordWrap(True)
+        self._bridge_hint.setVisible(self._supports_routing)
+        routing.addWidget(self._bridge_hint)
+
         self._apo_button = None
         if not self._supports_routing and hasattr(self._c, "open_configurator"):
             self._apo_button = QPushButton("Open Equalizer APO")
@@ -268,142 +301,77 @@ class MainWindow(QMainWindow):
 
         return left
 
-    def _build_spatial_card(self) -> QFrame:
-        card = QFrame()
-        card.setObjectName("Card")
-        card.setVisible(False)
-        layout = QVBoxLayout(card)
-        layout.setContentsMargins(18, 10, 18, 10)
-        layout.setSpacing(5)
-
-        header = QHBoxLayout()
-        header.setSpacing(10)
-        self._spatial_title = QLabel("Cinema Spatial")
-        self._spatial_title.setObjectName("CardTitle")
-        header.addWidget(self._spatial_title)
-        self._spatial_effective = QLabel("Virtual room")
-        self._spatial_effective.setObjectName("Muted")
-        header.addWidget(self._spatial_effective)
-        header.addStretch(1)
-        self._spatial_available = QLabel()
-        self._spatial_available.setObjectName("Faint")
-        header.addWidget(self._spatial_available)
-        layout.addLayout(header)
-
-        controls = QHBoxLayout()
-        controls.setSpacing(8)
-        mode_label = QLabel("Mode")
-        mode_label.setObjectName("StatCaption")
-        controls.addWidget(mode_label)
-        self._spatial_mode_combo = QComboBox()
-        self._spatial_mode_combo.addItem("Auto (from device)", "auto")
-        self._spatial_mode_combo.addItem("Headphones · binaural", "binaural")
-        self._spatial_mode_combo.addItem("Stereo speakers · transaural", "speaker")
-        self._spatial_mode_combo.setMinimumWidth(175)
-        self._spatial_mode_combo.setAccessibleName("Spatial output mode")
-        controls.addWidget(self._spatial_mode_combo)
-
-        layout_label = QLabel("Layout")
-        layout_label.setObjectName("StatCaption")
-        controls.addWidget(layout_label)
-        self._spatial_layout_combo = QComboBox()
-        self._spatial_layout_combo.addItem("7.1.4 · height", "7.1.4")
-        self._spatial_layout_combo.addItem("7.1 · no height", "7.1")
-        self._spatial_layout_combo.setMinimumWidth(140)
-        self._spatial_layout_combo.setAccessibleName("Virtual speaker layout")
-        controls.addWidget(self._spatial_layout_combo)
-        controls.addStretch(1)
-        layout.addLayout(controls)
-
-        controls_room = QHBoxLayout()
-        controls_room.setSpacing(8)
-        room_label = QLabel("Room")
-        room_label.setObjectName("StatCaption")
-        controls_room.addWidget(room_label)
-        self._spatial_room_combo = QComboBox()
-        self._spatial_room_combo.addItem("Small room", "small")
-        self._spatial_room_combo.addItem("Medium room", "medium")
-        self._spatial_room_combo.addItem("Large cinema", "large")
-        self._spatial_room_combo.setMinimumWidth(125)
-        self._spatial_room_combo.setAccessibleName("Spatial room size")
-        controls_room.addWidget(self._spatial_room_combo)
-
-        amount_label = QLabel("Immersion")
-        amount_label.setObjectName("StatCaption")
-        controls_room.addWidget(amount_label)
-        self._spatial_amount = QSlider(Qt.Orientation.Horizontal)
-        self._spatial_amount.setRange(0, 100)
-        self._spatial_amount.setValue(75)
-        self._spatial_amount.setMinimumWidth(130)
-        self._spatial_amount.setAccessibleName("Spatial immersion amount")
-        controls_room.addWidget(self._spatial_amount, 1)
-        self._spatial_amount_value = QLabel("75%")
-        self._spatial_amount_value.setObjectName("Muted")
-        self._spatial_amount_value.setMinimumWidth(38)
-        controls_room.addWidget(self._spatial_amount_value)
-        layout.addLayout(controls_room)
-
-        self._spatial_hint = QLabel(
-            "Headphones: measured HRTF over a virtual 7.1.4 or 7.1 bed. "
-            "Speakers: transaural width and room acoustics. The Headphones "
-            "preset pins this stage to binaural on every output. This is "
-            "virtualisation, not object audio."
-        )
-        self._spatial_hint.setObjectName("Faint")
-        self._spatial_hint.setWordWrap(True)
-        layout.addWidget(self._spatial_hint)
-        return card
-
     def _build_right_column(self) -> QVBoxLayout:
-        right = QVBoxLayout()
+        column = QVBoxLayout()
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        scroll.viewport().setAutoFillBackground(False)
+        content = QWidget()
+        content.setObjectName("RightContent")
+        content.setAutoFillBackground(False)
+        right = QVBoxLayout(content)
+        right.setContentsMargins(0, 0, 6, 0)
         right.setSpacing(14)
 
-        output_card = QFrame()
-        output_card.setObjectName("Card")
-        output = QHBoxLayout(output_card)
-        output.setContentsMargins(18, 13, 18, 13)
-        output.setSpacing(14)
-        output_text = QVBoxLayout()
-        output_text.setSpacing(1)
-        output_title = QLabel(str(getattr(self._c, "device_label", "Playback device")))
-        output_title.setObjectName("CardTitle")
-        output_text.addWidget(output_title)
-        output_hint = QLabel(
-            str(
-                getattr(
-                    self._c,
-                    "device_hint",
-                    "SonicFX sends processed audio to this device.",
+        self._cinema_card = None
+        if self._supports_spatial:
+            self._cinema_card = CinemaCard()
+            self._output_combo = self._cinema_card.output_combo
+            self._refresh_button = self._cinema_card.refresh_button
+            right.addWidget(self._cinema_card)
+        else:
+            output_card = QFrame()
+            output_card.setObjectName("Card")
+            output = QHBoxLayout(output_card)
+            output.setContentsMargins(18, 13, 18, 13)
+            output.setSpacing(14)
+            output_text = QVBoxLayout()
+            output_text.setSpacing(1)
+            output_title = QLabel(
+                str(getattr(self._c, "device_label", "Playback device"))
+            )
+            output_title.setObjectName("CardTitle")
+            output_text.addWidget(output_title)
+            output_hint = QLabel(
+                str(
+                    getattr(
+                        self._c,
+                        "device_hint",
+                        "SonicFX sends processed audio to this device.",
+                    )
                 )
             )
-        )
-        output_hint.setObjectName("Muted")
-        output_text.addWidget(output_hint)
-        output.addLayout(output_text)
-        output.addStretch(1)
+            output_hint.setObjectName("Muted")
+            output_text.addWidget(output_hint)
+            output.addLayout(output_text)
+            output.addStretch(1)
 
-        self._output_combo = QComboBox()
-        self._output_combo.setMinimumWidth(310)
-        self._output_combo.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
-        )
-        self._output_combo.setAccessibleName("Playback output device")
-        output.addWidget(self._output_combo)
-        self._refresh_button = QPushButton("Refresh")
-        self._refresh_button.setObjectName("Ghost")
-        self._refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._refresh_button.setToolTip("Rescan available hardware outputs")
-        output.addWidget(self._refresh_button)
-        right.addWidget(output_card)
-
-        self._spatial_card = self._build_spatial_card()
-        right.addWidget(self._spatial_card)
+            self._output_combo = QComboBox()
+            self._output_combo.setMinimumWidth(310)
+            self._output_combo.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
+            self._output_combo.setAccessibleName("Playback output device")
+            output.addWidget(self._output_combo)
+            self._refresh_button = QPushButton("Refresh")
+            self._refresh_button.setObjectName("Ghost")
+            self._refresh_button.setCursor(Qt.CursorShape.PointingHandCursor)
+            self._refresh_button.setToolTip("Rescan available hardware outputs")
+            output.addWidget(self._refresh_button)
+            right.addWidget(output_card)
 
         self._wave_card = WaveCard(self._settings)
         right.addWidget(self._wave_card)
 
         tune_card = QFrame()
         tune_card.setObjectName("Card")
+        tune_card.setMinimumHeight(280)
         tune = QVBoxLayout(tune_card)
         tune.setContentsMargins(18, 13, 18, 12)
         tune.setSpacing(8)
@@ -435,6 +403,7 @@ class MainWindow(QMainWindow):
 
         band_scroll = QScrollArea()
         band_scroll.setWidgetResizable(True)
+        band_scroll.setMinimumHeight(128)
         band_scroll.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
@@ -445,7 +414,7 @@ class MainWindow(QMainWindow):
         self._bands_layout.addStretch(1)
         band_scroll.setWidget(band_container)
         tune.addWidget(band_scroll, 1)
-        right.addWidget(tune_card, 1)
+        right.addWidget(tune_card)
 
         engine_card = QFrame()
         engine_card.setObjectName("Card")
@@ -484,14 +453,44 @@ class MainWindow(QMainWindow):
         meter_row.addWidget(self._meter, 1)
         engine.addLayout(meter_row)
         right.addWidget(engine_card)
-        return right
+        right.addStretch(1)
+        scroll.setWidget(content)
+        column.addWidget(scroll)
+        return column
 
     def _connect(self) -> None:
         self._power.clicked.connect(self._power_clicked)
         self._reset_button.clicked.connect(self._c.reset_preset)
-        self._refresh_button.clicked.connect(self._c.refresh_sinks)
-        self._output_combo.currentIndexChanged.connect(self._combo_changed)
+        if self._cinema_card is None:
+            self._refresh_button.clicked.connect(self._c.refresh_sinks)
+            self._output_combo.currentIndexChanged.connect(self._combo_changed)
+        else:
+            self._cinema_card.enabled_changed.connect(self._cinema_enabled)
+            self._cinema_card.amount_changed.connect(self._cinema_amount)
+            self._cinema_card.width_changed.connect(self._cinema_width)
+            self._cinema_card.bass_changed.connect(self._cinema_bass)
+            self._cinema_card.crossover_changed.connect(self._cinema_crossover)
+            self._cinema_card.gain_changed.connect(self._cinema_gain)
+            self._cinema_card.phase_changed.connect(self._cinema_phase)
+            self._cinema_card.mode_changed.connect(self._cinema_mode)
+            self._cinema_card.layout_changed.connect(self._cinema_layout)
+            self._cinema_card.room_changed.connect(self._cinema_room)
+            if hasattr(self._c, "enable_cinema_theatre"):
+                self._cinema_card.theatre_requested.connect(self._cinema_theatre)
+            if hasattr(self._c, "toggle_soundtrack"):
+                self._cinema_card.soundtrack_requested.connect(self._c.toggle_soundtrack)
+            if hasattr(self._c, "request_music_profile"):
+                self._cinema_card.music_profile_requested.connect(self._c.request_music_profile)
+            self._cinema_card.test_requested.connect(self._cinema_test)
+            self._cinema_card.reset_requested.connect(self._cinema_reset)
+            self._cinema_card.output_changed.connect(self._cinema_output)
+            self._cinema_card.refresh_requested.connect(self._c.refresh_sinks)
+            if hasattr(self._c, "test_signal_changed"):
+                self._c.test_signal_changed.connect(
+                    self._cinema_card.show_test_message
+                )
         self._route_toggle.toggled.connect(self._route_toggled)
+        self._bridge_toggle.toggled.connect(self._bridge_toggled)
         self._login_toggle.toggled.connect(self._login_toggled)
         if self._apo_button is not None:
             self._apo_button.clicked.connect(self._c.open_configurator)
@@ -508,20 +507,11 @@ class MainWindow(QMainWindow):
         self._c.route_changed.connect(self._on_route)
         self._c.use_default_changed.connect(self._on_use_default)
         self._c.login_autostart_changed.connect(self._on_login_autostart)
+        if hasattr(self._c, "easyeffects_changed"):
+            self._c.easyeffects_changed.connect(self._on_easyeffects)
         self._c.meter_changed.connect(self._on_meter)
         if hasattr(self._c, "spatial_changed"):
             self._c.spatial_changed.connect(self._on_spatial)
-        if self._supports_spatial:
-            self._spatial_mode_combo.currentIndexChanged.connect(
-                self._spatial_mode_changed
-            )
-            self._spatial_layout_combo.currentIndexChanged.connect(
-                self._spatial_layout_changed
-            )
-            self._spatial_room_combo.currentIndexChanged.connect(
-                self._spatial_room_changed
-            )
-            self._spatial_amount.valueChanged.connect(self._spatial_amount_changed)
 
         self._wave_worker.start()
         self._wave_card.start()
@@ -540,13 +530,85 @@ class MainWindow(QMainWindow):
             return ""
         running = bool(getattr(self._c, "running", False))
         output = str(getattr(self._c, "output", "") or "")
-        if not running or not output:
+        if not running or not output or self._soundtrack_playing:
             return ""
         return monitor_target(output)
 
     def _refresh_wave_worker(self) -> None:
         if hasattr(self, "_wave_worker"):
             self._wave_worker.refresh()
+
+    def _cinema_target(self) -> CinemaTap | None:
+        """Passive capture target for the Virtual Cinema visualiser.
+
+        The monitor of the *hardware* output is captured, so the visualiser
+        sees the real post-chain signal.  It asks for 2 channels in binaural,
+        speaker or stereo bass-only mode and for the device's real 6/8 channels
+        only when the graph is genuinely rendering discrete or a physical LFE.
+        """
+        if sys.platform != "linux":
+            return None
+        if not self._running or self._soundtrack_playing:
+            return None
+        if not bool(getattr(self._c, "spatial_enabled", True)):
+            return None
+        output = str(getattr(self._c, "output", "") or "")
+        if not output:
+            return None
+        channels = int(getattr(self._c, "spatial_output_channels", 2))
+        if channels not in (2, 6, 8):
+            return None
+        return CinemaTap(monitor_target(output), channels)
+
+    def _refresh_cinema_worker(self) -> None:
+        if self._cinema_worker is not None:
+            self._cinema_worker.refresh()
+
+    def _cinema_enabled(self, enabled: bool) -> None:
+        self._c.set_spatial_enabled(bool(enabled))
+        self._refresh_cinema_worker()
+
+    def _cinema_amount(self, value: int) -> None:
+        self._c.set_spatial_amount(int(value))
+
+    def _cinema_width(self, value: int) -> None:
+        self._c.set_spatial_width(int(value))
+
+    def _cinema_bass(self, value: int) -> None:
+        self._c.set_spatial_bass(int(value))
+
+    def _cinema_crossover(self, value: int) -> None:
+        self._c.set_spatial_crossover(int(value))
+
+    def _cinema_gain(self, value: int) -> None:
+        self._c.set_spatial_gain_db(int(value))
+
+    def _cinema_phase(self, value: int) -> None:
+        self._c.set_spatial_phase(int(value))
+
+    def _cinema_mode(self, mode: str) -> None:
+        self._c.set_spatial_mode(str(mode))
+
+    def _cinema_layout(self, layout: str) -> None:
+        self._c.set_spatial_layout(str(layout))
+
+    def _cinema_room(self, room: str) -> None:
+        self._c.set_spatial_room(str(room))
+
+    def _cinema_theatre(self) -> None:
+        self._c.enable_cinema_theatre()
+        self._refresh_cinema_worker()
+
+    def _cinema_test(self) -> None:
+        self._c.play_test_signal()
+
+    def _cinema_reset(self) -> None:
+        self._c.reset_virtual_cinema()
+        self._refresh_cinema_worker()
+
+    def _cinema_output(self, name: str) -> None:
+        self._c.set_output(str(name))
+        self._refresh_cinema_worker()
 
     def _power_clicked(self) -> None:
         self._c.set_enabled(not self._running)
@@ -559,6 +621,7 @@ class MainWindow(QMainWindow):
         self._running = running
         self._refresh_status_ui()
         self._refresh_wave_worker()
+        self._refresh_cinema_worker()
 
     def _on_status(self, status) -> None:
         self._status = status
@@ -605,6 +668,19 @@ class MainWindow(QMainWindow):
             self._stat_route.set_value("APO active" if self._running else "Off")
         device = self._c.output
         description = self._sink_desc.get(device, device)
+        bridge_active = bool(
+            getattr(
+                self._c,
+                "bridge_active",
+                getattr(self._c, "easyeffects_bridge", False),
+            )
+        )
+        bridge_routed = bool(getattr(self._c, "bridge_routed", bridge_active))
+        physical_lfe = bool(getattr(self._c, "physical_lfe_active", False))
+        if bridge_routed:
+            description = f"{description} → EasyEffects"
+        elif bridge_active and physical_lfe:
+            description = f"{description} → physical LFE"
         self._stat_output.set_value(self._elide(description or "—", 24))
         self._stat_output.value.setToolTip(description)
         self._refresh_route_hint()
@@ -684,114 +760,29 @@ class MainWindow(QMainWindow):
             self._band_rows.append(row)
         self._bands_layout.addStretch(1)
 
-    # -- Cinema Spatial ----------------------------------------------------
+    # -- Virtual Cinema ----------------------------------------------------
     def _on_spatial(self, state) -> None:
         self._spatial_state = state
-        if not self._supports_spatial:
-            self._spatial_card.setVisible(False)
+        if self._cinema_card is None:
             return
-        self._spatial_card.setVisible(bool(state.enabled))
-        fixed = bool(getattr(state, "fixed_mode", False))
-        layout = str(getattr(state, "layout", "7.1.4"))
-        binaural = state.effective_mode == "binaural"
-        self._spatial_title.setText("Headphone HRTF" if fixed else "Cinema Spatial")
-        self._spatial_mode_combo.setEnabled(not fixed)
-        self._spatial_mode_combo.setToolTip(
-            "The Headphones preset always uses binaural HRTF. Choose "
-            "Cinema Spatial to switch modes."
-            if fixed
-            else "Choose Auto, Headphones · binaural, or Stereo speakers."
+        playing = bool(getattr(state, "soundtrack_playing", False))
+        if playing != self._soundtrack_playing:
+            self._soundtrack_playing = playing
+            self._wave_card.set_soundtrack_playing(playing)
+            self._refresh_wave_worker()
+        # _on_sinks owns the shared combo. Rebuilding it for every slider
+        # tick makes drags stutter and can overwrite an in-flight selection.
+        self._cinema_card.apply_state(state)
+        key = (
+            playing,
+            bool(getattr(state, "enabled", False)),
+            str(getattr(state, "effective_mode", "")),
+            str(getattr(state, "device", "")),
+            int(getattr(state, "output_channels", 2)),
         )
-        self._spatial_layout_combo.setEnabled(binaural)
-        self._spatial_layout_combo.setToolTip(
-            "Virtual bed used by the headphone HRTF renderer."
-            if binaural
-            else "The 7.1 bed applies to Headphones · binaural. Discrete 7.1 "
-            "speaker output is not implemented yet."
-        )
-        self._updating = True
-        try:
-            index = self._spatial_mode_combo.findData(state.mode)
-            if index >= 0:
-                self._spatial_mode_combo.setCurrentIndex(index)
-            index = self._spatial_layout_combo.findData(layout)
-            if index >= 0:
-                self._spatial_layout_combo.setCurrentIndex(index)
-            index = self._spatial_room_combo.findData(state.room)
-            if index >= 0:
-                self._spatial_room_combo.setCurrentIndex(index)
-            self._spatial_amount.setValue(int(state.amount))
-            self._spatial_amount_value.setText(f"{int(state.amount)}%")
-        finally:
-            self._updating = False
-        self._spatial_effective.setText(state.effective_label)
-        self._spatial_available.setText(
-            "" if state.available else "HRTF file not found"
-        )
-        if binaural:
-            if state.available:
-                bed = (
-                    "virtual 7.1 bed (no height channels)"
-                    if layout == "7.1"
-                    else "virtual 7.1.4 ring"
-                )
-                hint = (
-                    f"Headphones: measured SOFA HRTF over a {bed} and a "
-                    "synthetic room. Keep the volume moderate; HRTF peaks can "
-                    "be intense."
-                )
-            else:
-                hint = (
-                    "Binaural mode needs a SOFA HRTF file. Install libmysofa1 "
-                    "or place a .sofa file in ~/.local/share/sonicfx/hrtf/. "
-                    "Speaker mode needs no HRTF."
-                )
-            if fixed:
-                hint += (
-                    " The Headphones preset is pinned to binaural so the HRTF "
-                    "stage works on every output device; choose Cinema Spatial "
-                    "to switch modes."
-                )
-        else:
-            hint = (
-                "Stereo speakers: transaural width, lateral early reflections "
-                "and a synthetic room. Best in the near-field sweet spot; true "
-                "rear/height needs headphones or a multichannel receiver. "
-                "The 7.1 layout applies to headphone binaural mode."
-            )
-        if not state.limiter:
-            hint += (
-                " The SWH look-ahead limiter was not found, so fixed headroom is "
-                "being used; install swh-plugins for peak-safe limiting."
-            )
-        self._spatial_hint.setText(hint)
-
-    def _spatial_mode_changed(self, _index: int) -> None:
-        if self._updating:
-            return
-        mode = self._spatial_mode_combo.currentData()
-        if isinstance(mode, str):
-            self._c.set_spatial_mode(mode)
-
-    def _spatial_layout_changed(self, _index: int) -> None:
-        if self._updating:
-            return
-        layout = self._spatial_layout_combo.currentData()
-        if isinstance(layout, str):
-            self._c.set_spatial_layout(layout)
-
-    def _spatial_room_changed(self, _index: int) -> None:
-        if self._updating:
-            return
-        room = self._spatial_room_combo.currentData()
-        if isinstance(room, str):
-            self._c.set_spatial_room(room)
-
-    def _spatial_amount_changed(self, value: int) -> None:
-        self._spatial_amount_value.setText(f"{int(value)}%")
-        if self._updating:
-            return
-        self._c.set_spatial_amount(int(value))
+        if key != self._cinema_key:
+            self._cinema_key = key
+            self._refresh_cinema_worker()
 
     # -- routing toggles ---------------------------------------------------
     def _route_toggled(self, checked: bool) -> None:
@@ -812,6 +803,21 @@ class MainWindow(QMainWindow):
         self._route_active = active
         self._stat_route.set_value("SonicFX" if active else "Off")
         self._refresh_route_hint()
+
+    def _bridge_toggled(self, checked: bool) -> None:
+        if self._updating:
+            return
+        self._bridge_toggle.setEnabled(False)
+        try:
+            self._c.set_easyeffects_bridge(checked)
+        finally:
+            self._bridge_toggle.setEnabled(True)
+
+    def _on_easyeffects(self, enabled: bool) -> None:
+        self._updating = True
+        self._bridge_toggle.setChecked(bool(enabled))
+        self._updating = False
+        self._refresh_status_ui()
 
     def _refresh_route_hint(self) -> None:
         if not self._supports_routing:
@@ -863,33 +869,61 @@ class MainWindow(QMainWindow):
 
     # -- output device -----------------------------------------------------
     def _on_sinks(self, sinks) -> None:
+        self._sinks = list(sinks)
         self._sink_desc = {sink.name: sink.description for sink in sinks}
-        self._updating = True
-        self._output_combo.clear()
-        for sink in sinks:
-            self._output_combo.addItem(sink.description, sink.name)
-            index = self._output_combo.count() - 1
-            self._output_combo.setItemData(
-                index, sink.name, Qt.ItemDataRole.ToolTipRole
+        if hasattr(self._c, "easyeffects_available"):
+            available = bool(self._c.easyeffects_available)
+            self._bridge_toggle.setToolTip(
+                "EasyEffects is running."
+                if available
+                else "EasyEffects is not running (no easyeffects_sink)."
             )
-        self._output_combo.setEnabled(bool(sinks))
-        if not sinks:
-            self._output_combo.addItem("No output device found", "")
-        current = self._c.output
-        index = self._output_combo.findData(current)
-        if index >= 0:
-            self._output_combo.setCurrentIndex(index)
-        self._updating = False
+        # The Cinema card shares this combo and listens to its signals.  Block
+        # them while the list is rebuilt, otherwise adding the first sink
+        # impersonates a user selection and overwrites the saved output.
+        blocked = self._output_combo.blockSignals(True)
+        try:
+            self._updating = True
+            self._output_combo.clear()
+            for sink in sinks:
+                channels = int(getattr(sink, "channels", 2))
+                info = "Call audio" if getattr(sink, "bluetooth_call", False) else f"{channels} ch"
+                self._output_combo.addItem(
+                    f"{sink.description} · {info}", sink.name
+                )
+                index = self._output_combo.count() - 1
+                self._output_combo.setItemData(
+                    index, sink.name, Qt.ItemDataRole.ToolTipRole
+                )
+            self._output_combo.setEnabled(bool(sinks))
+            if not sinks:
+                self._output_combo.addItem("No output device found", "")
+            current = self._c.output
+            index = self._output_combo.findData(current)
+            if index >= 0:
+                self._output_combo.setCurrentIndex(index)
+        finally:
+            self._updating = False
+            self._output_combo.blockSignals(blocked)
         self._refresh_status_ui()
 
     def _on_output(self, name: str) -> None:
+        # Selecting the controller's current output in the shared combo is an
+        # echo, not a user choice.  The Cinema card owns the combo's signal, so
+        # block it explicitly; otherwise this would call set_output() and turn
+        # a temporary fallback into the saved preference.
         self._updating = True
-        index = self._output_combo.findData(name)
-        if index >= 0:
-            self._output_combo.setCurrentIndex(index)
-        self._updating = False
+        blocked = self._output_combo.blockSignals(True)
+        try:
+            index = self._output_combo.findData(name)
+            if index >= 0:
+                self._output_combo.setCurrentIndex(index)
+        finally:
+            self._output_combo.blockSignals(blocked)
+            self._updating = False
         self._refresh_status_ui()
         self._refresh_wave_worker()
+        self._refresh_cinema_worker()
 
     def _combo_changed(self, _index: int) -> None:
         if self._updating:
@@ -910,15 +944,39 @@ class MainWindow(QMainWindow):
         frame.moveCenter(screen.availableGeometry().center())
         self.move(frame.topLeft())
 
-    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+    def shutdown(self) -> None:
+        """Stop visualisers and the controller before Qt tears down.
+
+        ``closeEvent`` is not enough: ``app.quit()`` from a signal handler (or
+        from the tray/desktop) never closes the window, leaving the meter,
+        wave and cinema ``QThread`` objects running while PySide destroys
+        ``QApplication``.  That aborts at exit.  Every exit path calls this;
+        the guard makes it safe to call more than once.
+        """
+        if self._shutdown:
+            return
+        self._shutdown = True
         self._settings.setValue("window_geometry", self.saveGeometry())
         self._settings.sync()
         try:
             self._wave_card.shutdown()
         except Exception:  # noqa: BLE001 - closing must always succeed
             log.exception("wave worker shutdown failed")
+        worker, self._cinema_worker = self._cinema_worker, None
+        if worker is not None:
+            try:
+                worker.stop()
+                if not worker.wait(2_000):
+                    log.warning("cinema worker did not finish in time; terminating")
+                    worker.terminate()
+                    worker.wait(1_000)
+            except Exception:  # noqa: BLE001
+                log.exception("cinema worker shutdown failed")
         try:
             self._c.shutdown()
         except Exception:  # noqa: BLE001 - closing must always succeed
             log.exception("controller shutdown failed")
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self.shutdown()
         super().closeEvent(event)

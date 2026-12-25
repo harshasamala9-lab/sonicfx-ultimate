@@ -31,10 +31,10 @@ What the installer checks and installs:
 |---|---|
 | RAM guard | 8 GB |
 | Free-disk guard | 4 GB |
-| Python | 3.12.10, per-user, only if needed |
+| Python | Managed by uv when available; otherwise a suitable Python or a per-user 3.12.10 install |
 | Native DSP | Equalizer APO 1.4.2 (SHA-256 verified) |
 | Python packages | PySide6, NumPy, SciPy, `soundcard` (meter only) |
-| Pip cache | Disabled (`--no-cache-dir`) and not kept |
+| Package install | `uv sync --locked` with local cache reuse; pip fallback uses `--no-cache-dir` |
 | Default audio device | **Not changed** |
 
 The Windows installer is documented in detail in [`windows.md`](windows.md).
@@ -70,9 +70,12 @@ bash scripts/install-linux.sh --force      # bypass RAM/disk guards
 bash scripts/install-linux.sh --dir PATH   # clone/install somewhere else
 ```
 
-If the distro is older than Python 3.11, the script can install Python 3.12 from
-the deadsnakes PPA on Ubuntu/Mint. On distributions where that PPA is not
-appropriate, install Python 3.11+ manually and rerun with `--no-apt`.
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) on `PATH`,
+the installer uses `uv sync --locked` and lets uv find or provision Python.
+Launchers use `.venv/bin/python` directly, including at login. Without uv, the
+installer falls back to `venv` and pip; on older Ubuntu/Mint it can install
+Python 3.12 from the deadsnakes PPA. Elsewhere install Python 3.11+ or uv
+before running `--no-apt`.
 
 ## Disk footprint
 
@@ -106,8 +109,14 @@ after the operating system.
 
 The 8 GB / 4 GB figures cover installation and normal stereo EQ use. They do
 not make the app a Dolby Cinema/Atmos processor. Cinema Immersion is a stereo
-tonal curve (bass, dialogue presence, air). Cinema Spatial is a two-channel
-upmix/virtualiser: HRTF binaural on headphones or transaural processing on
-stereo speakers. Neither can reconstruct object audio or a discrete surround
-mix. See [`feature-limitations.md`](feature-limitations.md) and
+tonal curve (bass, dialogue presence, air). Virtual Cinema 7.1 is an upmix
+stage: HRTF binaural on headphones (7.1.4 or height-free 7.1 virtual bed),
+transaural processing on stereo speakers, or discrete 5.1/7.1 output when the
+selected device really exposes 6 or 8 channels. It cannot reconstruct object
+audio or the original discrete surround channels. Preparing the optional
+Black Meridian derived headphone monitor is a one-off block-based render
+(about 2.8 s and 158 MiB peak process memory in a standalone test on an
+i5-7200U; load and hardware affect this) that caches a ~35 MiB file in the
+application state directory. See
+[`feature-limitations.md`](feature-limitations.md) and
 [`cinema-spatial.md`](cinema-spatial.md).

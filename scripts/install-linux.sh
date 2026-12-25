@@ -70,7 +70,7 @@ if [ "$FORCE" -eq 0 ]; then
     [ "$free_gb" -ge "$MIN_FREE_GB" ] || die "Need at least ${MIN_FREE_GB} GB free disk (found ${free_gb} GB). Re-run with --force to try anyway."
 fi
 
-if [ "$(id -u)" -eq 0 ]; then
+if [ "$WITH_APT" -eq 0 ] || [ "$(id -u)" -eq 0 ]; then
     SUDO=""
 else
     command -v sudo >/dev/null 2>&1 || die "sudo is required to install system packages."
@@ -80,6 +80,10 @@ fi
 install_apt_packages() {
     [ "$WITH_APT" -eq 1 ] || { warn "Skipping apt (--no-apt)"; return 0; }
     say "Installing runtime packages (apt)"
+    local python_packages=()
+    if ! command -v uv >/dev/null 2>&1; then
+        python_packages=(python3 python3-venv)
+    fi
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get update
     $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         pipewire \
@@ -88,9 +92,7 @@ install_apt_packages() {
         pulseaudio-utils \
         libmysofa1 \
         swh-plugins \
-        python3 \
-        python3-venv \
-        python3-pip \
+        "${python_packages[@]}" \
         git \
         curl \
         libegl1 \
@@ -137,13 +139,6 @@ install_python_312() {
 
 install_apt_packages
 
-PYTHON="$(find_python || true)"
-if [ -z "$PYTHON" ]; then
-    PYTHON="$(install_python_312 || true)"
-fi
-[ -n "$PYTHON" ] || die "Python 3.11+ could not be installed."
-ok "Python: $PYTHON ($($PYTHON --version 2>&1))"
-
 # Use the checkout when this script is run from one. If piped over SSH, clone.
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd || true)"
 CHECKOUT=""
@@ -169,16 +164,28 @@ else
 fi
 
 [ -f "$APP_DIR/pyproject.toml" ] || die "pyproject.toml not found in $APP_DIR"
+APP_DIR="$(cd -- "$APP_DIR" && pwd)"
 
 say "Creating the isolated Python environment"
-if [ ! -x "$APP_DIR/.venv/bin/python" ]; then
-    "$PYTHON" -m venv "$APP_DIR/.venv"
-fi
-"$APP_DIR/.venv/bin/python" -m pip install --no-cache-dir --upgrade pip
-if [ "$WITH_DEV" -eq 1 ]; then
-    "$APP_DIR/.venv/bin/python" -m pip install --no-cache-dir -e "$APP_DIR[dev]"
+if command -v uv >/dev/null 2>&1; then
+    # Rebuild the application even if only src/ changed since the last install.
+    sync_args=(--no-editable --reinstall-package sonicfx-ultimate)
+    if [ "$WITH_DEV" -eq 1 ]; then
+        sync_args=(--extra dev)
+    fi
+    UV_PROJECT_ENVIRONMENT="$APP_DIR/.venv" uv sync --project "$APP_DIR" --locked \
+        --inexact "${sync_args[@]}"
 else
-    "$APP_DIR/.venv/bin/python" -m pip install --no-cache-dir "$APP_DIR"
+    # Keep the one-command installer usable on stock Debian/Ubuntu without uv.
+    if [ ! -x "$APP_DIR/.venv/bin/python" ]; then
+        PYTHON="$(find_python || install_python_312)"
+        "$PYTHON" -m venv "$APP_DIR/.venv"
+    fi
+    install_args=("$APP_DIR")
+    if [ "$WITH_DEV" -eq 1 ]; then
+        install_args=(-e "$APP_DIR[dev]")
+    fi
+    "$APP_DIR/.venv/bin/python" -m pip install --no-cache-dir "${install_args[@]}"
 fi
 ok "SonicFX package installed"
 
@@ -199,7 +206,7 @@ if [ "$WITH_DESKTOP" -eq 1 ]; then
 Type=Application
 Name=SonicFX Ultimate
 Comment=Free, local system-wide audio enhancement (PipeWire)
-Exec=$APP_DIR/.venv/bin/python -m sonicfx.app
+Exec="$APP_DIR/.venv/bin/python" -m sonicfx.app
 Icon=audio-x-generic
 Terminal=false
 Categories=AudioVideo;Audio;Utility;
@@ -210,9 +217,6 @@ EOF
         update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
     ok "Desktop entry"
 fi
-
-# Keep the low-spec footprint predictable: caches are not needed at runtime.
-"$APP_DIR/.venv/bin/python" -m pip cache purge >/dev/null 2>&1 || true
 
 say "Done"
 printf '   Run: %s/sonicfx\n' "$BIN_DIR"

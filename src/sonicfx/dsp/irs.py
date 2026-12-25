@@ -115,10 +115,10 @@ def stereo_room_ir(
 
     The first sample of each channel is the direct sound (gain 1), so a
     convolver can replace the dry path without a parallel latency-sensitive
-    mix.  Two seeded tails are split into a common mid and a side component;
-    ``spread_norm`` scales only the side, preserving the centre image while
-    adding width.  Asymmetric early-reflection taps supply lateral cues.
-    Returns ``(samples, 2)`` float64, peak-normalised to at most 1.0.
+    mix. ``wet_gain`` sets each diffuse tail's energy relative to that tap,
+    independent of decay time and sample rate. ``spread_norm`` scales the side
+    component of the room, including its asymmetric early reflections.
+    Returns ``(samples, 2)`` float64.
     """
     if fs <= 0:
         raise ValueError("fs must be positive")
@@ -148,12 +148,6 @@ def stereo_room_ir(
         spread_norm=spread_norm,
         seed=seed + 1,
     )
-    wet_mid = 0.5 * (wet_l + wet_r)
-    wet_side = 0.5 * (wet_l - wet_r)
-    wet_pair = (
-        wet_mid + spread_norm * wet_side,
-        wet_mid - spread_norm * wet_side,
-    )
     # Explicit lateral early reflections make the synthetic room read as a
     # cinema rather than a generic reverb tail.  Times/gains differ slightly
     # between ears (asymmetric room), which also widens the diffuse field.
@@ -167,20 +161,25 @@ def stereo_room_ir(
             (26.0, -0.10), (35.0, 0.08), (46.0, 0.055),
         ),
     )
-    channels: list[np.ndarray] = []
-    for offset, wet in enumerate(wet_pair):
-        ir = np.zeros(wet.size, dtype=np.float64)
-        ir[0] = 1.0
-        ir += wet * wet_gain
-        for delay_ms, gain in early_taps[offset]:
+    for wet, taps in zip((wet_l, wet_r), early_taps, strict=True):
+        # A peak-normalised noise IR can have tens of thousands of nonzero
+        # taps. Its *sum of squares* is the power gain for white input. Bound
+        # that before mixing, rather than letting the limiter pump on the tail.
+        wet[0] = 0.0
+        norm = math.sqrt(float(np.sum(wet * wet)))
+        if norm:
+            wet *= wet_gain / norm
+        # The early tap gains are specified at a quarter-scale wet mix.
+        for delay_ms, gain in taps:
             index = int(delay_ms * 1e-3 * fs)
-            if 0 < index < ir.size:
-                ir[index] += gain
-        peak = float(np.max(np.abs(ir)))
-        if peak > 1.0:
-            ir /= peak
-        channels.append(ir)
-    return np.stack(channels, axis=1)
+            if 0 < index < wet.size:
+                wet[index] += gain * min(1.0, wet_gain / 0.25)
+
+    mid = 0.5 * (wet_l + wet_r)
+    side = 0.5 * spread_norm * (wet_l - wet_r)
+    ir = np.stack((mid + side, mid - side), axis=1)
+    ir[0] = 1.0
+    return ir
 
 
 def write_room_ir(
@@ -213,7 +212,7 @@ def write_room_ir(
     wavfile.write(
         destination,
         int(fs),
-        np.asarray(np.clip(ir, -1.0, 1.0) * 32767.0, dtype="<i2"),
+        np.rint(np.clip(ir, -1.0, 1.0) * 32767.0).astype("<i2"),
     )
     return destination
 

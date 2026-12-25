@@ -66,6 +66,25 @@ def test_cinema_immersion_has_cinema_balance() -> None:
     assert any(band.kind is FilterKind.HIGH_PASS for band in bands)
 
 
+def test_cinema_theatre_preset_is_a_spatial_scene_curve() -> None:
+    preset = get_preset("cinema_theatre")
+    assert preset.spatial is True
+    # Auto still decides the renderer per device; theatre must not pin one.
+    assert preset.preferred_spatial_mode is None
+    bands = preset.bands
+    assert any(
+        band.kind is FilterKind.LOW_SHELF and band.gain_db >= 4.0 for band in bands
+    )
+    assert any(
+        1_500.0 <= band.freq <= 3_500.0 and band.gain_db >= 2.0 for band in bands
+    )
+    assert any(
+        250.0 <= band.freq <= 600.0 and band.gain_db < 0.0 for band in bands
+    )
+    assert any(band.kind is FilterKind.HIGH_SHELF and band.gain_db > 0.0 for band in bands)
+    assert any(band.kind is FilterKind.HIGH_PASS for band in bands)
+
+
 def test_night_reduces_bass_and_treble() -> None:
     bands = get_preset("night").bands
     low = [band for band in bands if band.kind is FilterKind.LOW_SHELF]

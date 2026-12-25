@@ -117,7 +117,7 @@ _PALETTE_COLORS: dict[str, tuple[str, str]] = {
 class WaveWorker(QThread):
     """Passive monitor analysis worker.
 
-    One attempt owns one ``LevelTap`` on a ``*.monitor`` node and feeds the
+    One attempt owns one ``LevelTap`` on a ``*.monitor`` source and feeds the
     captured chunks to ``AudioAnalyzer``. Snapshots are emitted as
     ``Signal(object)``, so the GUI never reads audio in its paint thread. A
     dead capture (device unplugged, engine restart) never kills the thread:
@@ -217,7 +217,7 @@ class WaveWorker(QThread):
                 return "retarget"
             frames = tap.read_frames(timeout=self.READ_TIMEOUT_S)
             if frames is None:
-                return "dead"  # pw-record exited: reconnect below
+                return "dead"  # capture process exited: reconnect below
             if frames.size == 0:
                 continue  # silent read; keep the same analyzer state
             self.snapshot.emit(analyzer.process(frames))
@@ -249,9 +249,13 @@ class WaveStage(QWidget):
     # -- public -------------------------------------------------------------
     def set_snapshot(self, snapshot: object) -> None:
         if isinstance(snapshot, AnalysisSnapshot):
+            was_silent = self._silent()
             self._snapshot = snapshot
             self._remember_column(snapshot)
-            self.update()
+            # Only the timer requests animated frames. A snapshot per audio
+            # buffer otherwise bypasses the FPS limit and repaints twice.
+            if was_silent != snapshot.silent:
+                self._apply_fps()
 
     def set_settings(self, settings: WaveSettings) -> None:
         self._settings = settings.clamp()
@@ -263,12 +267,19 @@ class WaveStage(QWidget):
         self._apply_fps()
 
     def start(self) -> None:
-        if self._fps > 0 and self.isVisible():
-            self._timer.start(1000 // max(1, self._fps))
+        self._apply_fps()
         self.update()
 
     def stop(self) -> None:
         self._timer.stop()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API
+        super().showEvent(event)
+        self._apply_fps()
+
+    def hideEvent(self, event) -> None:  # noqa: N802 - Qt API
+        self.stop()
+        super().hideEvent(event)
 
     # -- internals ----------------------------------------------------------
     def _remember_column(self, snapshot: AnalysisSnapshot) -> None:
@@ -282,7 +293,8 @@ class WaveStage(QWidget):
 
     def _apply_fps(self) -> None:
         if self._fps > 0 and self.isVisible():
-            self._timer.start(1000 // max(1, self._fps))
+            fps = min(self._fps, 15) if self._silent() else self._fps
+            self._timer.start(1000 // fps)
         else:
             self._timer.stop()
 
@@ -621,11 +633,10 @@ class WaveCard(QFrame):
         title = QLabel("Wave Studio")
         title.setObjectName("CardTitle")
         header.addWidget(title)
-        hint = QLabel(
-            "Audio-reactive visualisations (decorative, not a measurement)"
-        )
-        hint.setObjectName("Muted")
-        header.addWidget(hint)
+        self._hint_text = "Audio-reactive visualisations (decorative, not a measurement)"
+        self._hint = QLabel(self._hint_text)
+        self._hint.setObjectName("Muted")
+        header.addWidget(self._hint)
         header.addStretch(1)
         self._reset = QPushButton("Reset")
         self._reset.setObjectName("Ghost")
@@ -831,6 +842,13 @@ class WaveCard(QFrame):
 
     def start(self) -> None:
         self._stage.start()
+
+    def set_soundtrack_playing(self, playing: bool) -> None:
+        """The dedicated player has no analyser tap; don't animate fake silence."""
+        self._stage.set_visible(not playing)
+        self._hint.setText(
+            "Visualisation paused during Black Meridian playback" if playing else self._hint_text
+        )
 
     def stop(self) -> None:
         self._stage.stop()

@@ -25,8 +25,8 @@ curves only.
 | Reboot | Usually required after the Equalizer APO driver install |
 
 Windows itself, the app's venv, PySide6, NumPy/SciPy and Python use roughly
-0.7-1.2 GB of that free space. Equalizer APO is about 12 MB. Pip caches are
-disabled during install.
+0.7-1.2 GB of that free space. Equalizer APO is about 12 MB. Both the Start
+Menu and login shortcuts use the installed environment's `pythonw.exe` directly.
 
 ## Install
 
@@ -42,9 +42,10 @@ Set-ExecutionPolicy -Scope Process Bypass
 The installer:
 
 1. Checks 64-bit Windows, 8 GB RAM and 4 GB free disk.
-2. Installs Python 3.12.10 if no suitable Python exists.
-3. Downloads and SHA-256 verifies Equalizer APO 1.4.2 from SourceForge.
-4. Creates `%LOCALAPPDATA%\SonicFX\.venv` and installs SonicFX there.
+2. Uses `uv sync --locked` when `uv.exe` is on `PATH`. Otherwise it uses an
+   existing Python or installs Python 3.12.10 and uses `venv` and pip.
+3. Installs SonicFX in `%LOCALAPPDATA%\SonicFX\.venv`.
+4. Downloads and SHA-256 verifies Equalizer APO 1.4.2 from SourceForge if needed.
 5. Grants the current user **Modify** on Equalizer APO's `config` folder only,
    so the app can update `sonicfx.txt` without a UAC prompt on every edit.
 6. Adds a Startup launcher, Start Menu shortcut and desktop shortcut.

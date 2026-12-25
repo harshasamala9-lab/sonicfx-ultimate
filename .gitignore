@@ -16,3 +16,7 @@ logs/
 
 # Local audit dumps (reproducible via scripts)
 /tmp/opencode/
+
+# Large generated soundtrack masters (rebuild with soundtrack/render.py;
+# GitHub rejects files over 100 MB).
+soundtrack/*.wav

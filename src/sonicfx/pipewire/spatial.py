@@ -7,8 +7,10 @@ settings, finds a freely licensed SOFA file and generates the room response
 used by the convolver stages.
 
 No Dolby/Atmos branding or object-audio claim belongs here.  The binaural mode
-is a virtual 7.1.4-style loudspeaker layout rendered with measured HRTFs; the
-speaker mode is a transaural/ambience virtualiser for two loudspeakers.
+renders a virtual loudspeaker bed with measured HRTFs; the speaker mode is a
+transaural/ambience virtualiser for two loudspeakers; the discrete mode writes
+the upmixed bed to a real 6/8-channel device.  The binaural bed can be the
+existing 7.1.4-style layout or a height-free 7.1 layout.
 """
 from __future__ import annotations
 
@@ -22,8 +24,17 @@ from enum import StrEnum
 from pathlib import Path
 
 __all__ = [
+    "BASS_ONLY_CROSSOVER_DEFAULT_HZ",
+    "BASS_ONLY_CROSSOVER_MAX_HZ",
+    "BASS_ONLY_CROSSOVER_MIN_HZ",
+    "BASS_ONLY_GAIN_MAX_DB",
+    "BASS_ONLY_GAIN_MIN_DB",
+    "BASS_ONLY_PHASE_MAX_DEG",
     "DEFAULT_SOFA_CANDIDATES",
+    "DISCRETE_POSITIONS_51",
+    "DISCRETE_POSITIONS_71",
     "RoomSize",
+    "SpatialLayout",
     "SpatialMode",
     "SpatialSpec",
     "ensure_room_ir",
@@ -32,6 +43,16 @@ __all__ = [
     "limiter_available",
     "room_ir_path",
 ]
+
+#: Bass-only design limits.  The crossover is deliberately kept in the
+#: subwoofer range: above 160 Hz a 4th-order low-pass starts removing audible
+#: male voices rather than just the cinema low end.
+BASS_ONLY_CROSSOVER_MIN_HZ = 40.0
+BASS_ONLY_CROSSOVER_MAX_HZ = 160.0
+BASS_ONLY_CROSSOVER_DEFAULT_HZ = 80.0
+BASS_ONLY_GAIN_MIN_DB = -24.0
+BASS_ONLY_GAIN_MAX_DB = 12.0
+BASS_ONLY_PHASE_MAX_DEG = 180.0
 
 #: System locations shipped by libmysofa/Ubuntu.  Both files are freely usable;
 #: see /usr/share/doc/libmysofa1/copyright (BSD-3-clause, with the MIT KEMAR
@@ -46,33 +67,76 @@ DEFAULT_SOFA_CANDIDATES = (
 USER_SOFA_DIR = Path.home() / ".local" / "share" / "sonicfx" / "hrtf"
 
 #: Room-IR recipe version, so a tuning change invalidates old files.
-_ROOM_IR_VERSION = 2
+_ROOM_IR_VERSION = 3
 
 _SOFA_EXTS = (".sofa",)
 
 
 class SpatialMode(StrEnum):
-    """Output strategy for Cinema Spatial."""
+    """Output strategy for the virtual cinema stage.
+
+    ``BINAURAL`` renders the virtual bed to stereo with measured HRTFs;
+    ``SPEAKER`` is a two-channel transaural virtualiser; ``DISCRETE`` routes
+    the upmixed bed to a real 5.1/7.1 device; ``BASS_ONLY`` discards everything
+    above its crossover and renders one summed mono bass bus.  ``AUTO`` is a
+    user choice that the controller resolves before a graph is built.
+    """
 
     AUTO = "auto"
     BINAURAL = "binaural"
     SPEAKER = "speaker"
+    DISCRETE = "discrete"
+    BASS_ONLY = "bass_only"
 
     @property
     def label(self) -> str:
         return {
             SpatialMode.AUTO: "Auto (from device)",
-            SpatialMode.BINAURAL: "Headphones · binaural",
+            SpatialMode.BINAURAL: "Headphones · binaural 7.1",
             SpatialMode.SPEAKER: "Stereo speakers · transaural",
+            SpatialMode.DISCRETE: "Multichannel · discrete",
+            SpatialMode.BASS_ONLY: "Bass only · cinema LFE bass",
         }[self]
 
 
+class SpatialLayout(StrEnum):
+    """Virtual loudspeaker bed used by the binaural renderer.
+
+    ``HEIGHT_714`` keeps the original 7.1.4-style ring with four height feeds.
+    ``SURROUND_71`` is the height-free 7.1 bed: front L/R/C, side L/R, rear
+    L/R and LFE.  Neither value is a Dolby/Atmos bed or a discrete output
+    format; both are rendered to the same stereo output.
+    """
+
+    HEIGHT_714 = "7.1.4"
+    SURROUND_71 = "7.1"
+
+    @property
+    def label(self) -> str:
+        return {
+            SpatialLayout.HEIGHT_714: "7.1.4 · height",
+            SpatialLayout.SURROUND_71: "7.1 · no height",
+        }[self]
+
+    @property
+    def speaker_count(self) -> int:
+        """Number of virtual feeds, including LFE."""
+        return 8 if self is SpatialLayout.SURROUND_71 else 12
+
+
 class RoomSize(StrEnum):
-    """Preset room characters; values feed the synthetic room response."""
+    """Preset room characters; values feed the synthetic room response.
+
+    ``LARGE`` is a big living-room/cinema space.  ``THEATRE`` is the larger
+    hall character: a longer predelay (screen-to-seat distance), a longer
+    decay and more lateral spread, plus the enveloping-surround tuning in
+    ``spatial_graph``.  It is a synthetic hall, not a measured theatre.
+    """
 
     SMALL = "small"
     MEDIUM = "medium"
     LARGE = "large"
+    THEATRE = "theatre"
 
     @property
     def label(self) -> str:
@@ -80,43 +144,166 @@ class RoomSize(StrEnum):
             RoomSize.SMALL: "Small room",
             RoomSize.MEDIUM: "Medium room",
             RoomSize.LARGE: "Large cinema",
+            RoomSize.THEATRE: "Cinema theatre hall",
         }[self]
+
+
+#: PipeWire channel order for the discrete playback side.  ``RL/RR`` precede
+#: ``SL/SR`` here because that is the standard 7.1 position order used by
+#: PipeWire/PulseAudio; the UI still names the eight feeds FL, FR, C, LFE,
+#: SL, SR, RL, RR.
+DISCRETE_POSITIONS_71: tuple[str, ...] = (
+    "FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR",
+)
+DISCRETE_POSITIONS_51: tuple[str, ...] = ("FL", "FR", "FC", "LFE", "RL", "RR")
 
 
 @dataclass(frozen=True)
 class SpatialSpec:
-    """Immutable description of one Cinema Spatial stage.
+    """Immutable description of one virtual cinema stage.
 
     ``mode`` must be resolved before rendering: AUTO is a controller/UI choice,
-    not a graph choice.  ``sofa_path`` is required for BINAURAL; speaker mode
-    does not use HRTFs.  ``room_ir`` is filled by the supervised daemon after
-    it has generated/cached the stereo room WAV.
+    not a graph choice.  ``sofa_path`` is required for BINAURAL; speaker and
+    discrete modes do not use HRTFs.  ``layout`` selects the virtual bed used
+    by binaural mode; speaker mode ignores it because that renderer is a
+    two-channel transaural effect.  ``output_channels`` is 2 for binaural and
+    speaker mode, or 6/8 for a discrete 5.1/7.1 device.  ``room_ir`` is filled
+    by the supervised daemon after it has generated/cached the stereo room WAV.
+
+    ``amount`` is the surround intensity, ``width`` controls side/rear
+    separation, and ``bass_boost`` raises the 100 Hz punch band, the 40 Hz
+    deep shelf and the managed LFE gain.  That makes it audible on small
+    laptop/TWS drivers as well as subwoofers.  All three are continuous
+    controls, so changes are smooth gain changes in the native graph rather
+    than hard channel switches.
+
+    ``crossover_hz``, ``gain_db`` and ``phase_deg`` are the dedicated
+    bass-only controls.  They are ignored by the other modes.  A stereo
+    bass-only device receives the same summed mono bass on FL and FR (it has no
+    LFE channel); a real 6/8-channel device receives it on LFE and the other
+    physical channels are muted.
     """
 
     mode: SpatialMode = SpatialMode.BINAURAL
     room: RoomSize = RoomSize.MEDIUM
     amount: float = 0.75
+    width: float = 0.65
+    bass_boost: float = 0.50
     sofa_path: str | None = None
     room_ir: str | None = None
     limiter: bool = True
+    layout: SpatialLayout = SpatialLayout.SURROUND_71
+    output_channels: int = 2
+    crossover_hz: float = BASS_ONLY_CROSSOVER_DEFAULT_HZ
+    gain_db: float = 0.0
+    phase_deg: float = 0.0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "mode", SpatialMode(self.mode))
         object.__setattr__(self, "room", RoomSize(self.room))
+        object.__setattr__(self, "layout", SpatialLayout(self.layout))
         if self.mode is SpatialMode.AUTO:
-            raise ValueError("SpatialSpec.mode must be resolved to binaural or speaker")
-        if not math.isfinite(self.amount) or not 0.0 <= self.amount <= 1.0:
-            raise ValueError("spatial amount must be a finite value in [0, 1]")
-        object.__setattr__(self, "amount", float(self.amount))
+            raise ValueError(
+                "SpatialSpec.mode must be resolved to binaural, speaker, "
+                "discrete or bass-only"
+            )
+        for name in ("amount", "width", "bass_boost"):
+            value = getattr(self, name)
+            if not math.isfinite(value) or not 0.0 <= value <= 1.0:
+                raise ValueError(f"spatial {name} must be a finite value in [0, 1]")
+            object.__setattr__(self, name, float(value))
+        for name, low, high in (
+            ("crossover_hz", BASS_ONLY_CROSSOVER_MIN_HZ, BASS_ONLY_CROSSOVER_MAX_HZ),
+            ("gain_db", BASS_ONLY_GAIN_MIN_DB, BASS_ONLY_GAIN_MAX_DB),
+            ("phase_deg", 0.0, BASS_ONLY_PHASE_MAX_DEG),
+        ):
+            raw = getattr(self, name)
+            if not isinstance(raw, (int, float)) or not math.isfinite(float(raw)):
+                raise ValueError(f"spatial {name} must be a finite number")
+            value = float(raw)
+            if not low <= value <= high:
+                raise ValueError(
+                    f"spatial {name} must be between {low:g} and {high:g}"
+                )
+            object.__setattr__(self, name, value)
+        try:
+            channels = int(self.output_channels)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("spatial output_channels must be an integer") from exc
+        if self.mode is SpatialMode.DISCRETE:
+            if channels not in (6, 8):
+                raise ValueError(
+                    "discrete spatial output needs 6 (5.1) or 8 (7.1) channels"
+                )
+        elif self.mode is SpatialMode.BASS_ONLY:
+            if channels not in (2, 6, 8):
+                raise ValueError(
+                    "bass-only spatial output needs 2 (dual mono), 6 or 8 "
+                    "(physical LFE) channels"
+                )
+        elif channels != 2:
+            raise ValueError(
+                "binaural and speaker spatial modes render to exactly 2 channels"
+            )
+        object.__setattr__(self, "output_channels", channels)
         object.__setattr__(self, "sofa_path", str(self.sofa_path) if self.sofa_path else None)
         object.__setattr__(self, "room_ir", str(self.room_ir) if self.room_ir else None)
         object.__setattr__(self, "limiter", bool(self.limiter))
+
+    # -- output geometry ---------------------------------------------------
+    @property
+    def theatre(self) -> bool:
+        """True for the Cinema Theatre hall character (any output mode)."""
+        return self.room is RoomSize.THEATRE
+
+    @property
+    def discrete(self) -> bool:
+        return self.mode is SpatialMode.DISCRETE
+
+    @property
+    def bass_only(self) -> bool:
+        return self.mode is SpatialMode.BASS_ONLY
+
+    @property
+    def output_positions(self) -> tuple[str, ...]:
+        """PipeWire channel positions for the playback side, in port order."""
+        if self.mode is SpatialMode.BASS_ONLY:
+            if self.output_channels == 8:
+                return DISCRETE_POSITIONS_71
+            if self.output_channels == 6:
+                return DISCRETE_POSITIONS_51
+            return ("FL", "FR")
+        if not self.discrete:
+            return ("FL", "FR")
+        return DISCRETE_POSITIONS_71 if self.output_channels == 8 else DISCRETE_POSITIONS_51
+
+    @property
+    def virtual_channels(self) -> int:
+        """Number of virtual feeds the renderer actually creates.
+
+        Binaural uses the selected bed (8 or 12 feeds including LFE); discrete
+        uses the same eight-feed 7.1 bed; speaker mode is a two-channel
+        transaural effect; bass-only is one summed mono bass bus.
+        """
+        if self.mode is SpatialMode.BINAURAL:
+            return self.layout.speaker_count
+        if self.mode is SpatialMode.DISCRETE:
+            return 8
+        if self.mode is SpatialMode.BASS_ONLY:
+            return 1
+        return 2
 
     # -- design data -------------------------------------------------------
     def room_params(self) -> dict[str, float]:
         """Synthetic room-response parameters for :mod:`sonicfx.dsp.irs`."""
         if self.room is RoomSize.SMALL:
             rt60, size, predelay, wet = 0.55, 0.24, 10.0, 0.085
+        elif self.room is RoomSize.THEATRE:
+            # Cinema hall: screen several metres ahead (long predelay), a
+            # long diffuse decay and more side spread.  The graph adds the
+            # matching enveloping surround gains/delays; the centre/dialogue
+            # extraction is deliberately unchanged so speech stays anchored.
+            rt60, size, predelay, wet = 1.65, 1.0, 34.0, 0.19
         elif self.room is RoomSize.LARGE:
             rt60, size, predelay, wet = 1.25, 0.82, 24.0, 0.135
         else:
@@ -124,27 +311,50 @@ class SpatialSpec:
         # A loudspeaker already excites the real room; a lighter synthetic
         # tail avoids a church-like double reverb.  Headphones get the full
         # virtual room because they have no acoustic space of their own.
-        if self.mode is SpatialMode.SPEAKER:
+        # Discrete output skips the room convolver entirely, but keep the
+        # design values dry and consistent for fingerprinting/caching.
+        if self.mode is not SpatialMode.BINAURAL:
             wet *= 0.55
+        if self.room is RoomSize.THEATRE:
+            spread = 0.55 if self.mode is SpatialMode.BINAURAL else 0.45
+            damping = 0.40
+        else:
+            spread = 0.35 if self.mode is SpatialMode.BINAURAL else 0.25
+            damping = 0.48
         return {
             "rt60_s": rt60,
             "size_norm": size,
-            "damping_norm": 0.48,
+            "damping_norm": damping,
             "predelay_ms": predelay,
             "wet_gain": wet,
-            "spread_norm": 0.35 if self.mode is SpatialMode.BINAURAL else 0.25,
+            "spread_norm": spread,
             "seed": 17.0,
         }
 
     def fingerprint_payload(self) -> dict[str, object]:
         """Values that change the rendered graph or its design."""
-        return {
+        payload: dict[str, object] = {
             "mode": self.mode.value,
+            "layout": self.layout.value,
             "room": self.room.value,
             "amount": round(self.amount, 6),
+            "width": round(self.width, 6),
+            "bass_boost": round(self.bass_boost, 6),
             "sofa_path": self.sofa_path,
             "limiter": self.limiter,
+            "output_channels": self.output_channels,
         }
+        if self.bass_only:
+            # Keep existing mode fingerprints unchanged; these values only
+            # exist in the bass-only graph.
+            payload.update(
+                {
+                    "crossover_hz": round(self.crossover_hz, 6),
+                    "gain_db": round(self.gain_db, 6),
+                    "phase_deg": round(self.phase_deg, 6),
+                }
+            )
+        return payload
 
     def resolved_sofa(self) -> str | None:
         """Return the explicit SOFA path or the first installed candidate."""
@@ -187,11 +397,15 @@ def infer_spatial_mode(
 ) -> SpatialMode:
     """Best-effort Auto mode from PipeWire/PulseAudio device metadata.
 
-    Headphone/headset metadata wins; HDMI, speaker metadata and the analog
-    laptop output use the speaker virtualiser.  Unknown devices default to
-    binaural because that is the only mode that can actually localise sound;
-    the UI always exposes an override.
+    A genuine 6/8-channel sink gets the discrete path: the eight virtual feeds
+    are mapped to real physical channels instead of being collapsed to stereo.
+    Headphone/headset metadata then wins for stereo devices; HDMI, speaker
+    metadata and the analog laptop output use the speaker virtualiser.  Unknown
+    stereo devices default to binaural because that is the only mode that can
+    actually localise sound; the UI always exposes an override.
     """
+    if channels >= 6:
+        return SpatialMode.DISCRETE
     haystack = " ".join((icon_name, form_factor, node_name)).casefold()
     if any(word in haystack for word in ("headphone", "headset", "head-mounted", "earphone")):
         return SpatialMode.BINAURAL

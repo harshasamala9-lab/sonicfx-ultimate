@@ -14,6 +14,7 @@ def test_enable_creates_executable_desktop_entry(tmp_path) -> None:
     assert "[Desktop Entry]" in text
     assert "Name=SonicFX Ultimate" in text
     assert "-m sonicfx.app" in text
+    assert autostart.AUTOSTART_FLAG in text
     assert sys.executable in text
     assert path.stat().st_mode & 0o777 == 0o644
     assert not list(path.parent.glob("*.tmp"))

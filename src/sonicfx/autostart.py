@@ -17,6 +17,7 @@ from pathlib import Path
 
 APP_ID = "sonicfx-ultimate"
 ENTRY_NAME = f"{APP_ID}.desktop"
+AUTOSTART_FLAG = "--autostart"
 
 
 def autostart_dir(config_home: Path | str | None = None) -> Path:
@@ -33,7 +34,9 @@ def entry_path(config_home: Path | str | None = None) -> Path:
 
 def desktop_entry_text() -> str:
     """Desktop Entry launching the current environment's SonicFX app."""
-    exec_line = f"{shlex.quote(sys.executable)} -m sonicfx.app"
+    exec_line = (
+        f"{shlex.quote(sys.executable)} -m sonicfx.app {AUTOSTART_FLAG}"
+    )
     return f"""[Desktop Entry]
 Type=Application
 Version=1.0

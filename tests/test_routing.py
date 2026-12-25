@@ -6,6 +6,7 @@ import os
 
 import pytest
 
+from sonicfx.pipewire import routing
 from sonicfx.pipewire.routing import DefaultSinkRouter, RoutingError
 
 
@@ -47,6 +48,48 @@ class TestGuards:
         with pytest.raises(RoutingError, match="not running"):
             router.make_default("sonicfx_sink")
         assert router.read_state() is None
+
+
+def test_wait_for_ports_before_switching(tmp_path, monkeypatch) -> None:
+    info = {"props": {"node.name": "sonicfx_sink", "media.class": "Audio/Sink"}}
+    ports = iter([0, 1, 2, 2])
+    calls = []
+
+    def nodes():
+        info["n-input-ports"] = next(ports)
+        return [{"id": 31, "type": "PipeWire:Interface:Node", "info": info}]
+
+    monkeypatch.setattr(routing, "_nodes", nodes)
+    monkeypatch.setattr(routing, "_run", lambda args: calls.append((info["n-input-ports"], args)))
+    monkeypatch.setattr(routing, "default_sink_name", lambda: "sonicfx_sink" if calls else "hw")
+    route = DefaultSinkRouter(tmp_path).make_default("sonicfx_sink")
+    assert calls == [(2, ["wpctl", "set-default", "31"])]
+    assert route.previous_default == "hw" and route.active
+
+
+@pytest.mark.parametrize("failure", ["command", "policy", "vanished"])
+def test_failed_switch_rolls_back_and_clears_state(tmp_path, monkeypatch, failure) -> None:
+    router = DefaultSinkRouter(tmp_path)
+    calls = []
+
+    def run(args):
+        calls.append(args[-1])
+        if failure == "command" and args[-1] == "31":
+            raise RoutingError("wpctl timed out")
+
+    def lookup(name):
+        if name == "hw":
+            return 42
+        return None if calls and failure == "vanished" else 31
+
+    monkeypatch.setattr(routing, "_sink_global_id", lookup)
+    monkeypatch.setattr(routing, "_run", run)
+    monkeypatch.setattr(routing, "default_sink_name", lambda: "hw")
+    monkeypatch.setattr(routing, "_wait_default", lambda name: name == "hw" or failure != "policy")
+    with pytest.raises(RoutingError):
+        router.make_default("sonicfx_sink")
+    assert calls == ["31", "42"]
+    assert router.read_state() is None
 
 
 class TestRestore:

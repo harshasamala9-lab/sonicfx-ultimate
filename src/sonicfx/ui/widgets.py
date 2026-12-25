@@ -181,6 +181,7 @@ class BandRow(QWidget):
         self.slider.setRange(-24, 24)  # half-dB steps, ±12 dB
         self.slider.setSingleStep(1)
         self.slider.setPageStep(2)
+        self.slider.setTracking(False)
         self.slider.setEnabled(self._shaped)
         self.slider.setToolTip("Gain (±12 dB, 0.5 dB steps)")
         if self._shaped:
@@ -195,6 +196,7 @@ class BandRow(QWidget):
         self.value.setMinimumWidth(58)
         layout.addWidget(self.value)
 
+        self.slider.sliderMoved.connect(self._preview_gain)
         self.slider.valueChanged.connect(self._on_slider)
 
     @staticmethod
@@ -206,10 +208,12 @@ class BandRow(QWidget):
             return "fixed"
         return f"{band.gain_db:+.1f} dB"
 
+    def _preview_gain(self, value: int) -> None:
+        self.value.setText(f"{value / 2.0:+.1f} dB")
+
     def _on_slider(self, value: int) -> None:
-        gain = value / 2.0
-        self.value.setText(f"{gain:+.1f} dB")
-        self.gain_changed.emit(self._index, gain)
+        self._preview_gain(value)
+        self.gain_changed.emit(self._index, value / 2.0)
 
     def update_band(self, band: BiquadBand) -> None:
         """Sync from the controller without re-entering the signal chain."""

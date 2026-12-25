@@ -125,6 +125,26 @@ PRESETS: tuple[Preset, ...] = (
         spatial=True,
     ),
     Preset(
+        key="cinema_theatre",
+        label="Cinema Theatre",
+        description=(
+            "Large-hall theatre EQ: deep screen impact, anchored dialogue "
+            "and open hall air. Pair it with the Cinema Theatre hall room; "
+            "a stereo tonal curve on Windows — not object audio."
+        ),
+        bands=(
+            BiquadBand(FilterKind.HIGH_PASS, 25.0, 0.0, 0.707),
+            BiquadBand(FilterKind.LOW_SHELF, 60.0, 4.5, 0.7),
+            BiquadBand(FilterKind.PEAKING, 110.0, 1.5, 1.0),
+            BiquadBand(FilterKind.PEAKING, 300.0, -1.5, 1.1),
+            BiquadBand(FilterKind.PEAKING, 1_800.0, 2.0, 1.0),
+            BiquadBand(FilterKind.PEAKING, 3_200.0, 2.5, 1.2),
+            BiquadBand(FilterKind.PEAKING, 7_000.0, 1.0, 1.2),
+            BiquadBand(FilterKind.HIGH_SHELF, 12_000.0, 1.5, 0.7),
+        ),
+        spatial=True,
+    ),
+    Preset(
         key="songs",
         label="Songs / Music",
         description="Fuller bass and airy treble — a gentle smile curve for music.",

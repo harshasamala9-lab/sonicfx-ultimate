@@ -70,16 +70,30 @@ def _sink_global_id(name: str) -> int | None:
     for obj in _nodes():
         if obj.get("type") != "PipeWire:Interface:Node":
             continue
-        props = (obj.get("info") or {}).get("props") or {}
+        info = obj.get("info") or {}
+        props = info.get("props") or {}
         if props.get("node.name") != name:
             continue
-        if props.get("media.class") != "Audio/Sink":
+        if props.get("media.class") != "Audio/Sink" or info.get("state") == "error":
             continue
         try:
-            return int(obj.get("id", 0))
-        except (TypeError, ValueError):
-            return None
+            if name.startswith("sonicfx") and int(info.get("n-input-ports", 0)) < int(
+                props.get("audio.channels", 2)
+            ):
+                continue
+            return int(obj["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
     return None
+
+
+def _wait_default(name: str) -> bool:
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        if default_sink_name() == name:
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def _process_alive(pid: int) -> bool:
@@ -147,9 +161,14 @@ class DefaultSinkRouter:
             raise RoutingError(
                 "only SonicFX's own virtual sink can become the default output"
             )
+        # WirePlumber configures capture ports asynchronously after publication.
+        deadline = time.monotonic() + 1.0
         sink_id = _sink_global_id(sonicfx_sink)
+        while sink_id is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+            sink_id = _sink_global_id(sonicfx_sink)
         if sink_id is None:
-            raise RoutingError(f"SonicFX sink {sonicfx_sink!r} is not running")
+            raise RoutingError(f"SonicFX sink {sonicfx_sink!r} is not running or not ready")
 
         state = self.read_state() or {}
         stored_previous = state.get("previous_default")
@@ -161,20 +180,18 @@ class DefaultSinkRouter:
             previous = None if current == sonicfx_sink else current
         self._write_state(sonicfx_sink, previous)
 
-        _run(["wpctl", "set-default", str(sink_id)])
-        deadline = time.monotonic() + 2.0
-        while time.monotonic() < deadline:
-            if default_sink_name() == sonicfx_sink:
-                return DefaultRoute(sonicfx_sink, previous, True)
-            time.sleep(0.05)
-
-        # Roll back rather than leave the system pointing at a dead route.
-        if previous:
-            self._restore_named(previous)
-        self.state_path.unlink(missing_ok=True)
-        raise RoutingError(
-            "WirePlumber did not switch the default output to SonicFX"
-        )
+        try:
+            _run(["wpctl", "set-default", str(sink_id)])
+            if not _wait_default(sonicfx_sink):
+                raise RoutingError("WirePlumber did not switch the default output to SonicFX")
+            if _sink_global_id(sonicfx_sink) != sink_id:
+                raise RoutingError("SonicFX sink disappeared during the default output switch")
+        except RoutingError:
+            # A failed command (including a timeout) can still have changed
+            # configured-default metadata. Undo the request on both paths.
+            self.restore()
+            raise
+        return DefaultRoute(sonicfx_sink, previous, True)
 
     def restore(self) -> bool:
         """Restore the saved previous default output; returns True if changed."""
@@ -221,4 +238,4 @@ class DefaultSinkRouter:
             _run(["wpctl", "set-default", str(sink_id)])
         except RoutingError:
             return False
-        return True
+        return _wait_default(name)

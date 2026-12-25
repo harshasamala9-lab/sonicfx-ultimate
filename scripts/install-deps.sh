@@ -37,8 +37,8 @@ sudo apt-get install -y build-essential git || echo "(optional build tools skipp
 
 echo "== Done. Verifying… =="
 python3 src/sonicfx/diagnostics/environment.py 2>/dev/null || {
-    VENV="${SONICFX_VENV:-$PWD/.venv/bin/python}"
-    if [ -x "$VENV" ]; then "$VENV" src/sonicfx/diagnostics/environment.py; else
-        echo "(sonicfx not installed yet — rerun after 'pip install -e .[dev]')"
+    VENV="${SONICFX_VENV:-${UV_PROJECT_ENVIRONMENT:-$PWD/.venv}}"
+    if [ -x "$VENV/bin/python" ]; then "$VENV/bin/python" src/sonicfx/diagnostics/environment.py; else
+        echo "(sonicfx not installed yet — rerun after 'uv sync --locked --extra dev')"
     fi
 }
